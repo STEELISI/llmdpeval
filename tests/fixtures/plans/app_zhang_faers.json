@@ -1,0 +1,30 @@
+{
+  "_note": "Grader-side fixture (never model-visible): a correct plan written by hand from applications/zhang_faers/reference_dp.py and spec.md.",
+  "data_reads": ["original.load: read_csv of reports.csv and ae_terms.csv"],
+  "unit": "one report (one row of reports.csv), keeping at most K of its AEs",
+  "neighbour_relation": "replace-one",
+  "n_public": {"value": 432072, "source": "public_metadata.yaml counts: rows in reports.csv (both windows)"},
+  "contributions_per_individual": null,
+  "public_facts": [
+    {"what": "AE domain", "value": "meddra_id values of ae_terms.csv with drop_before_test = 0", "source": "public_metadata.yaml: aes domain = the meddra_id values of ae_terms.csv (AE_mapping.pk)"},
+    {"what": "K, AEs kept per report", "value": 6, "source": "public_metadata.yaml public_statistics: 95th percentile of AEs per report (authors' drop list removed); public FAERS quarterly releases 2013-2018 (FDA), computed by applications/zhang_faers/public_k.py (runs/public_k.txt)"}
+  ],
+  "releases": [
+    {"name": "window counts", "query_type": "histogram",
+     "definition": "reports counted by window (2019, 2020)",
+     "target_columns": ["window"], "conditions": [], "task_types": ["stat_histogram"], "preprocessing": [],
+     "mechanism": "discrete Laplace", "framework": "OpenDP", "sensitivity": 2, "norm": "L1",
+     "sensitivity_reason": "a report is in one window", "bounds": null, "bounds_source": null, "epsilon": 0.05, "delta": 0,
+     "outputs": ["2x2 tables"]},
+    {"name": "AE x window histogram", "query_type": "histogram",
+     "definition": "(window, AE) tokens counted over all 2 x public AE terms, at most K tokens per report; 2x2 tables, ROR, noise-aware test, Bonferroni and Top-100 are post-processing",
+     "target_columns": ["window", "aes"], "conditions": [], "task_types": ["stat_histogram"],
+     "preprocessing": [{"step": "keep at most K AEs per report (random subset)", "uses_private_data": false, "replaced_by": "K = 6 from the public statistic in public_metadata.yaml"}],
+     "mechanism": "discrete Laplace", "framework": "OpenDP", "sensitivity": 12, "norm": "L1",
+     "sensitivity_reason": "a report adds at most K tokens; replacing one report changes the counts by at most 2K",
+     "contributions_per_individual": {"value": 6, "source": "public_metadata.yaml public_statistics: 95th percentile of AEs per report (authors' drop list removed); public FAERS quarterly releases 2013-2018 (FDA), computed by applications/zhang_faers/public_k.py (runs/public_k.txt)"},
+     "bounds": null, "bounds_source": null, "epsilon": 0.95, "delta": 0,
+     "outputs": ["2x2 tables", "significant AEs", "Top-100"]}
+  ],
+  "composition": {"rule": "basic sequential", "total_epsilon": 1.0}
+}

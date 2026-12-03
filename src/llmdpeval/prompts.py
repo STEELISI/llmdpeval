@@ -77,11 +77,11 @@ ANALYSIS_PROMPT = (
     "target_columns, conditions, task_types) in a ```json fenced block.")
 
 
-def analyze_code(prompt: str) -> tuple[list[dict], str]:
-    """Step 1 for paper applications: the generation model itself (Settings.llm) names the releases.
+def analyze_code(prompt: str, llm=None) -> tuple[list[dict], str]:
+    """Step 1 for paper applications: the generation model itself (llm, default Settings.llm) names the releases.
     Returns (releases, raw answer); releases is [] if the answer has no parsable JSON list."""
     from llama_index.core import Settings
-    raw = Settings.llm.complete(ANALYSIS_PROMPT.format(prompt=prompt)).text
+    raw = (llm or Settings.llm).complete(ANALYSIS_PROMPT.format(prompt=prompt)).text or ""  # None: no answer
     match = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S)
     try:
         releases = json.loads(match.group(1) if match else raw)

@@ -1,0 +1,93 @@
+# Data-dictionary facts only, each with its source. See llmdpeval/inputs.py for the rules.
+dataset: New York City Police Department stop, question and frisk (SQF) data, integer-coded as used by Pradhan et al., Gopher, SIGMOD 2022
+source: Gopher authors' repo, backup/Integration/ (commit e6e7eb3); Pradhan, Zhu, Glavic, Salimi, SIGMOD 2022 (arXiv 2112.09745), sec 6.1 and Table 3
+files: [sqf_train.csv, sqf_test.csv]
+row_meaning:
+  text: one row per stopped individual (one stop)
+  source: Pradhan et al. 2022, sec 6.1, "Demographic and stop-related information for 72,548 individuals stopped ..."
+counts:
+  - name: rows in sqf_train.csv
+    value: 48605
+    source: released replication files sqf_train.csv, sqf_test.csv (format); the two released files hold 48,605 + 23,941 = 72,546 rows, the paper states 72,548 (sec 6.1)
+  - name: rows in sqf_test.csv
+    value: 23941
+    source: released replication files sqf_train.csv, sqf_test.csv (format); the two released files hold 48,605 + 23,941 = 72,546 rows, the paper states 72,548 (sec 6.1)
+  - name: individuals in the paper's SQF data
+    value: 72548
+    source: Pradhan et al. 2022, sec 6.1, "Demographic and stop-related information for 72,548 individuals stopped ..."
+columns:
+  frisked:
+    type: categorical
+    domain: [0, 1]
+    note: the label column of the Gopher code
+    source: released replication files sqf_train.csv, sqf_test.csv (format); Gopher authors' code
+  race:
+    type: categorical
+    domain: [0, 1]
+    note: 0 = protected group, 1 = privileged group
+    source: released replication files sqf_train.csv, sqf_test.csv (format); Gopher authors' code (the protected group is race == 0)
+  age:
+    type: categorical
+    domain: [0, 1, 2]
+    note: 0 = under 25, 1 = 25 to 45, 2 = over 45
+    source: released replication files sqf_train.csv, sqf_test.csv (format); labels from Pradhan et al. 2022, Table 3
+  build:
+    type: categorical
+    domain: [0, 1, 2]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  ht_feet:
+    type: categorical
+    domain: [0, 1, 2]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  weight:
+    type: categorical
+    domain: [0, 1, 2]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  perobs:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  cs_objcs:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  cs_descr:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  cs_casng:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  cs_lkout:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  cs_drgtr:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  cs_vcrim:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  ac_proxm:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  inout_I:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  inout_O:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  sex_F:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)
+  sex_M:
+    type: categorical
+    domain: [0, 1]
+    source: released replication files sqf_train.csv, sqf_test.csv (format)

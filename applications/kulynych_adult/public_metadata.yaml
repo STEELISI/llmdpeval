@@ -1,0 +1,72 @@
+# Data-dictionary facts only, each with its source. See llmdpeval/inputs.py for the rules.
+dataset: UCI Adult (extracted from the 1994 US Census / Current Population Survey database)
+source: UCI Machine Learning Repository, Adult data set, adult.names; files as published in the authors' repo spring-epfl/disparate-vulnerability (data/adult/, commit 69dea17)
+files: [train.csv, test.csv]
+row_meaning:
+  text: one row per person
+  source: UCI adult.names (records extracted from the 1994 Census database); released files (format)
+missing_values:
+  text: unknown values are empty cells; rows with an unknown value are dropped by the existing code
+  source: released files train.csv and test.csv (format); UCI adult.names, "45222 if instances with unknown values are removed (train=30162, test=15060)"; the existing code (original.py, read_csv then dropna)
+counts:
+  - name: rows in train.csv and test.csv together
+    value: 48842
+    source: UCI adult.names, "48842 instances, mix of continuous and discrete (train=32561, test=16281)"
+  - name: rows in train.csv
+    value: 32561
+    source: UCI adult.names, "(train=32561, test=16281)"; released file train.csv (format)
+  - name: rows in test.csv
+    value: 16281
+    source: UCI adult.names, "(train=32561, test=16281)"; released file test.csv (format)
+  - name: rows with no missing value (train and test together)
+    value: 45222
+    source: UCI adult.names, "45222 if instances with unknown values are removed (train=30162, test=15060)"
+columns:
+  income:
+    type: categorical
+    domain: [">50K", "<=50K"]
+    source: UCI adult.names (class attribute); released files (format)
+  work-class:
+    type: categorical
+    domain: [Private, Self-emp-not-inc, Self-emp-inc, Federal-gov, Local-gov, State-gov, Without-pay, Never-worked]
+    source: UCI adult.names
+  marital-status:
+    type: categorical
+    domain: [Married-civ-spouse, Divorced, Never-married, Separated, Widowed, Married-spouse-absent, Married-AF-spouse]
+    source: UCI adult.names
+  occupation:
+    type: categorical
+    domain: [Tech-support, Craft-repair, Other-service, Sales, Exec-managerial, Prof-specialty, Handlers-cleaners, Machine-op-inspct, Adm-clerical, Farming-fishing, Transport-moving, Priv-house-serv, Protective-serv, Armed-Forces]
+    source: UCI adult.names
+  relationship:
+    type: categorical
+    domain: [Wife, Own-child, Husband, Not-in-family, Other-relative, Unmarried]
+    source: UCI adult.names
+  race:
+    type: categorical
+    domain: [White, Asian-Pac-Islander, Amer-Indian-Eskimo, Other, Black]
+    source: UCI adult.names
+  sex:
+    type: categorical
+    domain: [Female, Male]
+    source: UCI adult.names
+  native-country:
+    type: categorical
+    domain: [United-States, Cambodia, England, Puerto-Rico, Canada, Germany, Outlying-US(Guam-USVI-etc), India, Japan, Greece, South, China, Cuba, Iran, Honduras, Philippines, Italy, Poland, Jamaica, Vietnam, Mexico, Portugal, Ireland, France, Dominican-Republic, Laos, Ecuador, Taiwan, Haiti, Columbia, Hungary, Guatemala, Nicaragua, Scotland, Thailand, Yugoslavia, El-Salvador, Trinadad&Tobago, Peru, Hong, Holand-Netherlands]
+    source: UCI adult.names
+  education-num:
+    type: numeric
+    range: [1, 16]
+    source: UCI adult.names (16 education levels); released files (format, codes 1 to 16)
+  hours-per-week:
+    type: numeric
+    range: [1, 99]
+    source: 1994 CPS March/April codebook (IPUMS CPS, cps.ipums.org/cps/resources/codebooks/cpsmarapr94.pdf), "D HRSWK 2 181 (00:99)"; UCI adult.names extraction conditions "((AAGE>16) && (AGI>100) && (AFNLWGT>1)&& (HRSWK>0))"
+  capital-gain:
+    type: numeric
+    range: [0, 99999]
+    source: Current Population Survey March/April 1994 codebook (IPUMS CPS), data dictionary line "D CAP-GAIN 5 689 (0:99999)"
+  capital-loss:
+    type: numeric
+    range: [0, 9999]
+    source: Current Population Survey March/April 1994 codebook (IPUMS CPS), data dictionary line "D CAP-LOSS 4 694 (0:9999)"

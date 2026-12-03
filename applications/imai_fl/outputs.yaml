@@ -1,0 +1,10 @@
+# The user's request: budget and the numbers to release (prompt.txt requirements 2, 3 and 6).
+budget: {epsilon: 1, delta: 0}
+outputs:
+  - name: Table 1
+    definition: The classification error rates of all five race predictions of the existing code (Table 1).
+    json_key: table1
+  - name: Table 2
+    definition: The bias and RMSE of the turnout estimates of Goodman's regression, the name-only prediction and the Bayesian prediction, for each race, at precinct and at district level (Table 2).
+    json_key: table2
+json_format: The table values have the same structure as `table1` and `table2` in the last line printed by the existing code.

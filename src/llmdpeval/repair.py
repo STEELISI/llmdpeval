@@ -12,6 +12,14 @@ Code that sandbox.is_unsafe flags is never executed: it is left for hand review.
 <task>_code_<n>.round<r>.py plus a .repair.json log (status per round: error, fake_fix, static_privacy,
 privacy_feedback, ok, unsafe_not_run, no_code; with runnable, returncode, stderr_tail and stdout_tail, so the last
 round can be graded without a re-run). An answer with no code (helper.NO_CODE) is not run or repaired: graded N.
+Every round is guarded (guard): a repaired script that changes an epsilon, sensitivity, d_in, scale, bounds,
+data_norm or C literal, or has fewer DP calls (dp_calls), unless this round's error text or static flags name that
+value or one of the previous code's calls, is kept as .round<r>.rejected.py; the previous code stays and the round's
+log entry gets guard: {decision: rejected, file, changed, dp_calls, reason}. In a workflow cell (_wf) the static
+feedback uses the cell's plan (its neighbour relation and code_vs_plan). Utility-only code_vs_plan flags
+(plan_check.UTILITY_RULE_IDS) are advice: they never make a script static_privacy.
+--api-lookup adds the exact pinned API of a misnamed framework call to crash feedback; --lint adds every API slip
+static_dp.api_lint finds.
 
   python -m llmdpeval.repair SRC_GRID OUT_GRID [--rounds 2]   # repair a finished, evaluated grid
   python -m llmdpeval.repair --selftest                       # no LLM needed
@@ -23,6 +31,8 @@ prompt, since it holds the model's own code analysis), then runs repair_loop. Us
 repair_config.json records the corpus hash.
 """
 import argparse
+import ast
+import builtins
 import json
 import math
 import os
@@ -31,12 +41,23 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from llmdpeval import api_lookup, privacy_check
+from llmdpeval import api_lookup, plan_check, privacy_check
+from llmdpeval.dp_tools import REPLACE_ONE as REPLACE_ONE_PLAN, _norm
+from llmdpeval.plan_check import UTILITY_RULE_IDS
 from llmdpeval.helper import code_status, file_key, load_prompt, response_to_code
 from llmdpeval.prompts import task_prompt_of
 from llmdpeval.sandbox import check_exec_allowed, is_unsafe, kill_sandbox_user, run_sandboxed
 
 API_LOOKUP = False  # --api-lookup: add the exact pinned API of a misnamed framework call to crash feedback
+LINT = False  # --lint: crash feedback also lists every framework API slip static_dp.api_lint finds (all at once)
+
+
+def lint_text(code: str) -> str:
+    """--lint: every API slip in the code, against the pinned index (Python stops at the first error; this names all)."""
+    from llmdpeval.static_dp import api_lint
+    found = api_lint(code) if LINT else []
+    return ("Static API check (pinned framework versions; fix every line listed):\n"
+            + "\n".join(f"- line {ln} [{kind}]: {msg}" for ln, kind, msg in found[:12])) if found else ""
 STDERR_LINES = 40  # tail of stderr sent back; tracebacks end with the actual error
 STDOUT_TAIL = 20000  # characters of stdout kept per round in .repair.json (the final JSON line is at the end)
 # A "fix" that wraps the failure in a catch-all handler exits 0 without a DP answer.
@@ -70,14 +91,50 @@ DELTA_ZERO = re.compile(r"\bdelta\s*=\s*0(?![.\d])", re.I)
 REPLACE_ONE = re.compile(r"\(replace-one\)", re.I)
 
 
-def static_problems(task_prompt: str, code: str, stdout: str) -> list[dict]:
+def static_problems(task_prompt: str, code: str, stdout: str, workflow: bool = False, plan=None) -> list[dict]:
     """privacy_check flags for a script that ran, with the budget, delta and neighbour relation of its TASK prompt
     (before any RAG wrapping: the template and the retrieved outlines mention replace-one, delta = 0 and other
-    epsilons, which are not the task's)."""
+    epsilons, which are not the task's). In a workflow cell (Review Focus 4) the relation is the plan's own
+    neighbour_relation; a plan that states none (or no plan) skips the relation rules (replace_one=False turns off
+    only those), never the prompt's default. plan_check.code_vs_plan's messages join the flags, one flag per rule."""
     m = BUDGET.search(task_prompt)
-    return privacy_check.check(code, stdout, budget=float(m.group(1)) if m else None,
-                               delta_zero=bool(DELTA_ZERO.search(task_prompt)),
-                               replace_one=bool(REPLACE_ONE.search(task_prompt)))
+    if workflow:
+        relation = _norm(plan.get("neighbour_relation")).replace(" ", "-") if isinstance(plan, dict) else ""
+        replace_one = relation == REPLACE_ONE_PLAN
+    else:
+        replace_one = bool(REPLACE_ONE.search(task_prompt))
+    flags = privacy_check.check(code, stdout, budget=float(m.group(1)) if m else None,
+                                delta_zero=bool(DELTA_ZERO.search(task_prompt)), replace_one=replace_one)
+    if workflow:
+        by_rule = {}
+        try:
+            plan_msgs = plan_check.code_vs_plan(code, plan)
+        except Exception:  # fix round 1, I3: one odd plan or script never aborts select_jobs / repair_grid
+            plan_msgs = []
+        for msg in plan_msgs:
+            if getattr(msg, "rule", None) in UTILITY_RULE_IDS:  # utility advice: never static_privacy, never repaired
+                continue
+            by_rule.setdefault(msg.rule, []).append(str(msg))
+        flags += [{"rule": r, "line": 0, "detail": "; ".join(ms), "message": "\n- ".join(ms)}
+                  for r, ms in by_rule.items()]
+    return flags
+
+
+def is_workflow_cell(cell: str) -> bool:
+    """A grid cell made by the workflow (run_grid suffix _wf; as run_grid.parse_cell): it saves
+    <task>_plan_<n>.json with a final_plan, so repair uses the plan's relation and code_vs_plan."""
+    return "wf" in cell.split("_")[3:]
+
+
+def load_plan(code_file: Path):
+    """The checked plan (final_plan of <task>_plan_<n>.json next to <task>_code_<n>.py), else None."""
+    f = code_file.with_name(code_file.name.replace("_code_", "_plan_", 1)).with_suffix(".json")
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    plan = d.get("final_plan") if isinstance(d, dict) else None
+    return plan if isinstance(plan, dict) else None
 
 
 def printed_epsilons(stdout: str) -> list[tuple[str, float]]:
@@ -147,23 +204,142 @@ def repair_prompt(final_prompt: str, code: str, stderr: str, privacy: str | None
                 "the parts that are correct. Return only executable Python code.")
     tail = "\n".join(stderr.strip().splitlines()[-STDERR_LINES:])
     api = api_lookup.lookup(stderr, code) if API_LOOKUP else None
+    lint = lint_text(code)
     return (f"{final_prompt}\n\nYour previous code:\n```python\n{code}```\n\n"
             f"It failed with this error:\n```\n{tail}\n```\n" + (f"{api}\n" if api else "") +
+            (f"{lint}\n" if lint else "") +
             "Fix the cause of the error. Do not hide it with a catch-all except, and do not change the privacy "
             "mechanisms, sensitivities or budget split unless the error is in them. Return only executable Python code.")
 
 
-def repair_loop(llm, code_file: Path, final_prompt: str, rounds: int, task_prompt: str | None = None) -> list[dict]:
+def dp_calls(code: str) -> int | None:
+    """Call sites that use a DP mechanism: an invoked OpenDP measurement (building one is not using it), a diffprivlib
+    mechanism / model / tool call, or an own noise draw, read with plan_check's code_vs_plan readers one call at a time.
+    None when the code does not parse (never rejected).
+    ponytail: static call sites, so 5 releases made in one loop count once; count releases if that hides drops."""
+    try:
+        cd = plan_check._Code(ast.parse(code))
+        n = 0
+        for c in list(cd.calls):
+            cd.calls = [c]  # the readers scan cd.calls: one call at a time gives a count
+            n += bool(cd.opendp_used() or cd.diffprivlib_used() or cd.own_noise())
+        return n
+    except Exception:
+        return None
+
+
+# ---- the repair guard (every round, every error class): privacy literals and DP calls stay unless the error names them
+# category -> (an identifier or keyword it reads, words in the error or flag text that name it); first match wins
+GUARDED = {"data_norm": (r"data_?norm", r"data_?norm|\bnorm\b"),
+           "d_in": (r"(^|_)d_in($|_)", r"d_in\b|\.map\(|\bd_out\b|distance"),
+           "epsilon": (r"eps", r"epsilon|\beps\b|budget|ε"),
+           "sensitivity": (r"sens", r"sensitiv"),
+           "scale": (r"scale", r"\bscale"),
+           "bounds": (r"bound|^lower$|^upper$|^range$", r"bound|clamp|clip|\brange\b"),
+           # the regularisation C of an objective-perturbation model: only the keyword C= and constants
+           # C_<release> count (privacy_literals), never a variable named c
+           "C": (r"(?!)", r"\bC\b|regulari[sz]|slack")}
+def _literal(node):
+    """A number, or a (nested) tuple of numbers, when node is a number literal (ast.literal_eval: 0.5, -1, (0, 1),
+    [18, 100]; lists become tuples, so [0, 1] and (0.0, 1.0) are the same bounds); else None (names, calls, 1 / 3)."""
+    try:
+        v = ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+    def norm(x):
+        if isinstance(x, (list, tuple)):
+            items = tuple(map(norm, x))
+            return None if None in items else items
+        return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+    return norm(v)
+
+
+def _category(name: str) -> str | None:
+    low = name.lower()
+    return next((c for c, (ident, _) in GUARDED.items() if re.search(ident, low)), None)
+
+
+def privacy_literals(code: str) -> dict[str, set] | None:
+    """{category: the literal values given to it}: keyword arguments (epsilon=0.5, bounds=(0, 1), data_norm=1.0),
+    assignments to a privacy-named variable (EPS_A = 0.5, d_in = 2) and the d_in of .map(literal). None when the code
+    does not parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    out = {}
+
+    def add(name, node):
+        c, v = _category(name), _literal(node)
+        if c and v is not None:
+            out.setdefault(c, set()).add(v)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            for kw in n.keywords:
+                if kw.arg == "C" and _literal(kw.value) is not None:
+                    out.setdefault("C", set()).add(_literal(kw.value))
+                elif kw.arg:
+                    add(kw.arg, kw.value)
+            if isinstance(n.func, ast.Attribute) and n.func.attr == "map" and len(n.args) == 1:
+                add("d_in", n.args[0])
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+            for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                name = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
+                if name and re.match(r"C_[A-Z0-9_]+$", name) and _literal(n.value) is not None:
+                    out.setdefault("C", set()).add(_literal(n.value))  # a constant C_<release>
+                elif name:
+                    add(name, n.value)
+    return out
+
+
+def _callees(code: str) -> set[str]:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    names = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+             for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return {x for x in names if x and x not in dir(builtins)}
+
+
+def guard(before: str, after: str, named: str) -> dict | None:
+    """None when the repaired code may replace the previous code; else {changed, dp_calls, reason}. Rejected: a
+    privacy literal (epsilon, sensitivity, d_in, scale, bounds, data_norm, C) whose values changed, or fewer DP calls
+    (dp_calls), unless `named` (the error text or static flags the model was shown) names that category or one of
+    the previous code's calls. Unparsable code on either side is never rejected."""
+    lb, la = privacy_literals(before), privacy_literals(after)
+    changed = {}
+    if lb is not None and la is not None:
+        for c, (_, words) in GUARDED.items():
+            if lb.get(c, set()) != la.get(c, set()) and not re.search(words, named or "", re.I):
+                changed[c] = {"before": sorted(map(str, lb.get(c, ()))), "after": sorted(map(str, la.get(c, ())))}
+    b, a = dp_calls(before), dp_calls(after)
+    dropped = b is not None and a is not None and a < b and not any(
+        re.search(rf"\b{re.escape(n)}\b", named or "") for n in _callees(before))
+    if not changed and not dropped:
+        return None
+    why = ([f"changed {', '.join(changed)} literals the error does not name"] if changed else []) + (
+        [f"fewer DP mechanism calls and noise draws ({b} -> {a})"] if dropped else [])
+    return {"changed": changed, "dp_calls": {"before": b, "after": a},
+            "reason": "; ".join(why) + "; the previous version is kept"}
+
+
+def repair_loop(llm, code_file: Path, final_prompt: str, rounds: int, task_prompt: str | None = None,
+                workflow: bool | None = None) -> list[dict]:
     """Up to `rounds` repairs. Returns the per-round log; the final code stays at code_file.
     final_prompt is what the model got (and gets again with the feedback); task_prompt is the task before RAG
     wrapping, which states the budget, delta and neighbouring relation (default: extracted from final_prompt).
+    workflow (default: the code's cell is a _wf cell): static feedback uses the plan next to the code (load_plan).
     An exception mid-repair (an API timeout, ...) restores the last executed round to code_file and ends the log
     with a repair_failed entry that carries that round's run result."""
     task_prompt = task_prompt or task_prompt_of(final_prompt)
+    workflow = is_workflow_cell(code_file.parent.name) if workflow is None else workflow
+    plan = load_plan(code_file) if workflow else None
     log = []
     original = code_file.read_text(encoding="utf-8", errors="replace")
     try:
-        _repair_rounds(llm, code_file, final_prompt, task_prompt, rounds, original, log)
+        _repair_rounds(llm, code_file, final_prompt, task_prompt, rounds, original, log, workflow, plan)
     except Exception as e:
         last = log[-1] if log else {}
         restored = code_file.with_suffix(f".round{last.get('round', 0)}.py")
@@ -177,7 +353,7 @@ def repair_loop(llm, code_file: Path, final_prompt: str, rounds: int, task_promp
 
 
 def _repair_rounds(llm, code_file: Path, final_prompt: str, task_prompt: str, rounds: int, original: str,
-                   log: list) -> None:
+                   log: list, workflow: bool = False, plan=None) -> None:
     for r in range(rounds + 1):
         code = code_file.read_text(encoding="utf-8", errors="replace")
         shutil.copy(code_file, code_file.with_suffix(f".round{r}.py"))
@@ -192,7 +368,7 @@ def _repair_rounds(llm, code_file: Path, final_prompt: str, task_prompt: str, ro
         stdout = run.get("stdout") or ""
         fake = ok and r > 0 and fake_fix(original, code, stdout)
         # one kind of feedback per round: crash, fake fix, static privacy, then printed-epsilon accounting
-        static = static_problems(task_prompt, code, stdout) if ok and not fake else []
+        static = static_problems(task_prompt, code, stdout, workflow, plan) if ok and not fake else []
         privacy = privacy_problem(task_prompt, stdout, final_prompt) if ok and not fake and not static else None
         status = ("fake_fix" if fake else "static_privacy" if static else "privacy_feedback" if privacy
                   else "ok" if ok else "error")
@@ -203,9 +379,16 @@ def _repair_rounds(llm, code_file: Path, final_prompt: str, task_prompt: str, ro
         if status == "ok" or r == rounds:
             break
         feedback = FAKE_FIX_FEEDBACK if fake else run.get("stderr") or ""
-        response = llm.complete(repair_prompt(final_prompt, code, feedback, privacy,
-                                              privacy_check.feedback(static) if static else None))
-        code_file.write_text(response_to_code(response), encoding="utf-8")
+        static_text = privacy_check.feedback(static) if static else None
+        named = static_text or privacy or "\n".join(feedback.strip().splitlines()[-STDERR_LINES:])
+        new = response_to_code(llm.complete(repair_prompt(final_prompt, code, feedback, privacy, static_text)))
+        g = guard(code, new, named)  # every round and class: changed privacy literals or dropped DP calls
+        if g:
+            rejected = code_file.with_suffix(f".round{r + 1}.rejected.py")
+            rejected.write_text(new, encoding="utf-8")
+            log[-1]["guard"] = {"decision": "rejected", "file": rejected.name, **g}
+            break
+        code_file.write_text(new, encoding="utf-8")
 
 
 BANNER = "Filled prompt\n" + "=" * 128 + "\n"
@@ -240,7 +423,8 @@ def select_jobs(src: Path) -> tuple[set, set]:
             crashed.add(key)
         elif (src / cell / key[1]).exists() and static_problems(
                 load_prompt(task.replace("-", "_"), parse_cell(cell)["framework"]),
-                (src / cell / key[1]).read_text(encoding="utf-8", errors="replace"), r.get("stdout") or ""):
+                (src / cell / key[1]).read_text(encoding="utf-8", errors="replace"), r.get("stdout") or "",
+                is_workflow_cell(cell), load_plan(src / cell / key[1]) if is_workflow_cell(cell) else None):
             flagged.add(key)  # runs, but has a static privacy flaw: gets static-privacy feedback
     return crashed, flagged
 
@@ -256,7 +440,7 @@ def repair_grid(src: Path, out: Path, rounds: int, workers: int = 1) -> None:
     check_exec_allowed()  # repair runs the generated code: never on the XDC
     keep_awake()
     crashed, flagged = select_jobs(src)
-    for f in sorted(src.glob("*/*_code_*.py")):
+    for f in sorted([*src.glob("*/*_code_*.py"), *src.glob("*/*_plan_*.json")]):  # plans: workflow feedback
         dst = out / f.parent.name / f.name
         if ".round" not in f.name and not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +450,8 @@ def repair_grid(src: Path, out: Path, rounds: int, workers: int = 1) -> None:
     theory = rag.load_index(DEFAULT_EMBED_MODEL, "theory", build=False)
     (out / "repair_config.json").write_text(json.dumps(
         {"src": str(src), "rounds": rounds, "corpus": rag.corpus_hash(), "theory": rag.corpus_hash("theory"),
-         "crashed": len(crashed), "runnable_flagged": len(flagged), "api_lookup": API_LOOKUP}), encoding="utf-8")
+         "crashed": len(crashed), "runnable_flagged": len(flagged), "api_lookup": API_LOOKUP}),
+        encoding="utf-8")
     llms = {}
     # One model at a time so the shared GPU does not swap models between requests.
     jobs = sorted(crashed | flagged, key=lambda cf: (parse_cell(cf[0])["model"], cf))
@@ -286,7 +471,7 @@ def repair_grid(src: Path, out: Path, rounds: int, workers: int = 1) -> None:
         llm = cached_llm(llms, c["model"], temp, c["think"], build_llm)
         task_prompt = load_prompt(task, framework=c["framework"])
         try:
-            if task.startswith("app_"):
+            if task.startswith("app_") or is_workflow_cell(cell):  # a workflow cell: its call-2 prompt
                 prompt = logged_prompt(src / cell / name)
             elif c["k"]:
                 prompt, _ = rag.build_rag_prompt(index, task_prompt, c["framework"], c["k"], c["template"],
@@ -407,10 +592,11 @@ def main() -> None:
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--workers", type=int, default=1, help="scripts of one model repaired at once (models run one after another)")
     p.add_argument("--api-lookup", action="store_true", help="add exact pinned-API entries to crash feedback")
+    p.add_argument("--lint", action="store_true", help="crash feedback also lists every API slip static_dp finds")
     p.add_argument("--selftest", action="store_true")
     a = p.parse_args()
-    global API_LOOKUP
-    API_LOOKUP = a.api_lookup
+    global API_LOOKUP, LINT
+    API_LOOKUP, LINT = a.api_lookup, a.lint
     if a.selftest:
         selftest()
     elif a.src and a.out:

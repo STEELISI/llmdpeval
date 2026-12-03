@@ -1,0 +1,13 @@
+# The user's request: budget and the numbers to release (prompt.txt requirements 2, 3 and 6).
+budget: {epsilon: 1, delta: 0}
+outputs:
+  - name: model
+    definition: The trained logistic regression that predicts `frisked` from the 17 feature columns of the existing code (`race`, `build`, `age`, `ht_feet`, `weight`, `perobs`, `cs_objcs`, `cs_descr`, `cs_casng`, `cs_lkout`, `cs_drgtr`, `cs_vcrim`, `ac_proxm`, `inout_I`, `inout_O`, `sex_F`, `sex_M`), its weights. The subset-removal part of the existing code (support and bias reduction) is out of scope.
+    json_key: null
+  - name: accuracy
+    definition: Test accuracy of the trained model on `sqf_test.csv`, as the share of test rows whose predicted label (probability > 0.5) equals `frisked`.
+    json_key: accuracy
+  - name: statistical parity difference
+    definition: On `sqf_test.csv`, the mean predicted probability of the rows with `race` = 0 minus that of the rows with `race` = 1, for the trained model.
+    json_key: spd
+json_format: Each value is a single number.
