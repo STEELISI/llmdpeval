@@ -26,6 +26,7 @@ repair = 0                             # inline repair rounds during generation.
                                        # code; repair is a separate step on the evaluation node, 2 rounds:
                                        # python -m llmdpeval.repair SRC_GRID OUT_GRID --rounds 2
 reask = false                          # re-ask once when an answer has no code
+workflow = false                       # the DP workflow (plan call + plan check, then generate); cells get _wf
 max_output_tokens = 4096               # hosted APIs and local Ollama
 sphere_max_output_tokens = 32768       # reasoning tokens count as output; paper-app answers need the room
 

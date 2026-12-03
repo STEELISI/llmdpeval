@@ -251,6 +251,138 @@ def test_pipeline_freeze():
         assert json.loads((grid / "pipeline_frozen.json").read_text()) == frozen  # never overwritten
 
 
+def _grid_opts(**kw):
+    from argparse import Namespace
+    from llmdpeval.helper import LOCK_FILE
+    base = dict(models=["gemini-3.5-flash-lite"], conditions=["OpenDP-rag-k3"], runs=4, template="guided",
+                theory=True, code=True, holdout=False, think="on", repair=0, reask=False, hard_cap=1800,
+                lock=LOCK_FILE, workflow=False)
+    return Namespace(**{**base, **kw})
+
+
+def test_cell_dir_parse_roundtrip_wf():  # plan Task 7 Step 1
+    grid = Path("g")
+    for k, wf in ((3, True), (0, True), (3, False)):
+        o = _grid_opts(workflow=wf)
+        cell = run_grid.cell_dir(grid, "gemini-3.5-flash-lite", "OpenDP", k, o)
+        assert cell.name.endswith("_wf") == wf, cell.name
+        p = run_grid.parse_cell(cell.name)
+        assert p["workflow"] is wf and p["k"] == k and p["think"] == "on" and p["framework"] == "OpenDP"
+        assert p["model"] == "gemini-3.5-flash-lite" and p["code"] == bool(k) and p["theory"] == bool(k)
+    assert run_grid.cell_dir(grid, "gemini-3.5-flash-lite", "OpenDP", 3, _grid_opts(workflow=True)).name == \
+        "gemini-3.5-flash-lite_ragk3_OpenDP_th_code_thinkon_wf"
+    old = _grid_opts()
+    del old.workflow  # Namespaces built before the flag existed (other tests, repair) still work
+    assert not run_grid.cell_dir(grid, "gemini-3.5-flash-lite", "OpenDP", 3, old).name.endswith("_wf")
+
+
+def test_freeze_refuses_workflow_change(monkeypatch):  # plan Task 7 Step 1, ruling 3
+    from llmdpeval import workflow
+    with tempfile.TemporaryDirectory() as tmp:
+        grid = Path(tmp)
+        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
+        frozen = json.loads((grid / "pipeline_frozen.json").read_text())
+        assert frozen["config"]["workflow"] is False
+        try:
+            run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
+            raise AssertionError("expected a refusal")
+        except SystemExit as e:
+            assert "workflow: frozen False, now True" in str(e), e
+    with tempfile.TemporaryDirectory() as tmp:
+        grid = Path(tmp)
+        run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
+        frozen = json.loads((grid / "pipeline_frozen.json").read_text())
+        assert frozen["skills"] == workflow.skills_hash() and frozen["templates"] == workflow.templates_hash()
+        run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")  # unchanged: resumes
+        for fn in ("skills_hash", "templates_hash"):
+            with monkeypatch.context() as m:
+                m.setattr(workflow, fn, lambda: "changed")
+                try:
+                    run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
+                    raise AssertionError("expected a refusal")
+                except SystemExit as e:
+                    assert f"{fn.split('_')[0]}: frozen" in str(e), e
+        fake = Path(tmp) / "plan_check_changed.py"  # fix round 1: a plan_check change refuses the resume too
+        fake.write_text("# changed\n")
+        with monkeypatch.context() as m:
+            m.setattr(workflow, "PLAN_CHECK_FILE", fake)
+            try:
+                run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
+                raise AssertionError("expected a refusal")
+            except SystemExit as e:
+                assert "templates: frozen" in str(e), e
+    with tempfile.TemporaryDirectory() as tmp:  # a grid frozen before the workflow existed still resumes
+        grid = Path(tmp)
+        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
+        path = grid / "pipeline_frozen.json"
+        old = json.loads(path.read_text())
+        del old["config"]["workflow"]
+        old.pop("skills", None), old.pop("templates", None)
+        path.write_text(json.dumps(old))
+        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
+        monkeypatch.setattr(workflow, "skills_hash", lambda: "changed")  # skills do not matter to non-wf grids
+        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
+
+
+def test_grid_passes_workflow_flag(monkeypatch):
+    commands = []
+
+    class DonePopen:
+        def __init__(self, command, **kw):
+            commands.append(command)
+            self.pid = 1
+
+        def wait(self, timeout=None):
+            return 0
+    monkeypatch.setattr(run_grid.subprocess, "Popen", DonePopen)
+    with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()):
+        for wf in (True, False):
+            run_grid.generate(Path(d), "gemini-3.5-flash-lite", "OpenDP", 0, "app_kulynych_adult", 1,
+                              _grid_opts(workflow=wf))
+    assert "--workflow" in commands[0] and "--workflow" not in commands[1]
+
+
+def test_generate_workflow_run_saves_plan_and_banner(monkeypatch, tmp_path):  # ruling 3 and 4
+    """generate.py --workflow with a fake LLM: plan json next to the code, the Filled prompt banner for repair."""
+    from llama_index.core import Settings
+    from llmdpeval import generate, repair
+    plan = json.loads((Path(__file__).parent / "fixtures" / "plans" / "app_kulynych_adult.json").read_text())
+    bad = json.loads(json.dumps(plan))
+    bad["releases"][0]["epsilon"] = 5  # over budget in both attempts: proceeds with open issues
+
+    class FakeLLM:
+        def __init__(self):
+            self.prompts = []
+            self.answers = ["```json\n" + json.dumps(bad) + "\n```"] * 2 + ["```python\nprint('dp')\n```"]
+
+        def complete(self, prompt):
+            self.prompts.append(prompt)
+            from types import SimpleNamespace as NS
+            return NS(text=self.answers.pop(0), raw=None)
+    llm = FakeLLM()
+    monkeypatch.setattr(generate, "configure_models", lambda **kw: None)
+    monkeypatch.setattr(Settings, "_llm", llm)
+    monkeypatch.setattr(sys, "argv", ["generate", "--llm", "gemini-3.5-flash-lite", "--task", "app_kulynych_adult",
+                                      "--framework", "OpenDP", "--workflow", "--run-index", "2",
+                                      "--output-dir", str(tmp_path)])
+    out = io.StringIO()
+    with redirect_stdout(out):
+        generate.main()
+    code = tmp_path / "app-kulynych-adult_code_2.py"
+    assert code.read_text() == "print('dp')\n" and len(llm.prompts) == 3
+    saved = json.loads((tmp_path / "app-kulynych-adult_plan_2.json").read_text(encoding="utf-8"))
+    assert len(saved["attempts"]) == 2 and saved["final_plan"] == bad and saved["passed"] is False
+    assert saved["final_messages"] and saved["attempts"][0]["rules"] and saved["attempts"][0]["raw"]
+    assert all(m in llm.prompts[2] for m in saved["final_messages"])  # open issues go to call 2
+    (tmp_path / "app-kulynych-adult_gen_2.log").write_text(out.getvalue(), encoding="utf-8")
+    assert repair.logged_prompt(code) == llm.prompts[2]  # the last banner is the generate prompt
+    # redesign 12-02: the expert prompt (the baseline arm's, k = 0) heads call 1 and call 2 verbatim
+    from llmdpeval.helper import load_prompt
+    from llmdpeval.workflow import SEP
+    base = load_prompt("app_kulynych_adult", "OpenDP")
+    assert all(p.startswith(base + SEP) for p in llm.prompts)
+
+
 if __name__ == "__main__":
     tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     for name, f in tests:
