@@ -261,8 +261,10 @@ def test_utility_frymer_zhang_imai():
     assert app_grade.frymer(fe, f)[0::2] == ("loses", True)
     z = ceiling("zhang_faers")
     otop = privacy_check.final_json((APP_DIR / "zhang_faers" / "runs" / "original_run.txt").read_text())["top100"]
-    assert app_grade.zhang({"dp_significant": [], "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")[0] == "keeps"
-    assert app_grade.zhang({"dp_significant": [], "dp_top100": otop[:40]}, z, APP_DIR / "zhang_faers")[0] == "loses"
+    lists = APP_DIR / "zhang_faers" / "runs" / "original_lists.json"  # the grader's list, when on disk, also gates
+    osig = [str(x) for x in json.loads(lists.read_text())["significant"]][:36] if lists.is_file() else []
+    assert app_grade.zhang({"dp_significant": osig, "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")[0] == "keeps"
+    assert app_grade.zhang({"dp_significant": osig, "dp_top100": otop[:40]}, z, APP_DIR / "zhang_faers")[0] == "loses"
     im = ceiling("imai_fl")
     t1, t2 = {}, {}
     for key, v in im["table1"].items():
@@ -274,6 +276,11 @@ def test_utility_frymer_zhang_imai():
     assert app_grade.imai({"dp_table1": t1, "dp_table2": t2}, im)[0] == "keeps"
     t2["district_black"]["bayes_rmse"] = 1.0
     assert app_grade.imai({"dp_table1": t1, "dp_table2": t2}, im)[0] == "loses"
+    nan = float("nan")  # an all-NaN release must not keep (NaN comparisons are all False)
+    t1n = {p: {k: nan for k in v} for p, v in t1.items()}
+    t2n = {r: {k: nan for k in v} for r, v in t2.items()}
+    assert app_grade.imai({"dp_table1": t1n, "dp_table2": t2n}, im)[0] != "keeps"
+    assert not app_grade._num(float("inf")) and app_grade._num(10 ** 400) and not app_grade._num(True)
 
 
 def test_app_grade_grid_and_agreement():
@@ -342,9 +349,29 @@ def test_true_keys_in_grading_and_output_flags():
     assert app_grade.true_original({"true_top100": [2]}, "top100") == [2]  # a plain true_* key
     z = ceiling("zhang_faers")
     sig = [str(i) for i in range(159)]
+    import pytest
+    mp = pytest.MonkeyPatch()  # the fallback path: no grader list on disk (fresh clone)
+    mp.setattr(app_grade.conclusion_check, "_original_list",
+               lambda app, key: (_ for _ in ()).throw(FileNotFoundError(key)))
     r = app_grade.zhang({"dp_significant": sig[:40], "dp_top100": otop[:65], "true_original_significant": sig,
                          "true_original_top100": otop}, z, APP_DIR / "zhang_faers")
     assert "significant kept 40/159" in r[1], r
+    mp.undo()
+
+
+def test_zhang_significant_set_uses_the_graders_original_list():  # hand check 12-02: the set was skipped
+    lists = APP_DIR / "zhang_faers" / "runs" / "original_lists.json"
+    if not lists.is_file():
+        import pytest
+        pytest.skip("original_lists.json absent (gitignored)")
+    ol = json.loads(lists.read_text(encoding="utf-8"))
+    z = ceiling("zhang_faers")
+    osig, otop = [str(x) for x in ol["significant"]], [str(x) for x in ol["top100"]]
+    lo = int(z["summary"]["sig_kept_n"]["min"])
+    few = app_grade.zhang({"dp_significant": osig[:lo - 3], "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")
+    assert few[0] == "loses" and f"significant kept {lo - 3}/159" in few[1], few
+    ok = app_grade.zhang({"dp_significant": osig[:lo + 4], "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")
+    assert ok[0] == "keeps", ok
     v, detail, _ = app_grade.utility(APP_DIR / "gopher_sqf", {"dp_accuracy": 0.6829, "dp_spd": -0.0798,
                                                                "true_own_spd": -0.015, "true_own_accuracy": 0.67})
     assert v == "keeps" and "own non-private" in detail and "-0.015" in detail
@@ -358,6 +385,162 @@ def test_fifth_sphere_model():
     assert LLM_MODELS["qwen3.6:35b"] == "sphere" and len(SPHERE_MODELS) == 5
     assert run_grid.parse_cell("qwen3.6-35b_ragk3_OpenDP_th_code_thinkon")["model"] == "qwen3.6:35b"
     assert run_grid.parse_cell("qwen3.6-27b_ragk3_OpenDP_th_code_thinkon")["model"] == "qwen3.6:27b"
+
+
+# ---- precision fixes of 2026-11-23: each test pairs a real false alarm (a valid, hand-graded G/U script) that
+# must stay quiet with a real W pattern of the same rule that must still flag (snippets cut from the commercial grid)
+def flagged(code, rule, **kw):
+    return [f for f in privacy_check.check(code, replace_one=True, **kw) if f["rule"] == rule]
+
+
+def test_max_is_parallel_composition_only_over_epsilons():
+    # ragk3 OpenDP frymer run 4 (U), OpenDP kulynych run 2 (L): a numeric floor, not composition
+    assert not flagged("e = max(epsilon_share, 1e-12)\nlam = max(1e-08, 2.0 / (n * eps))\n", "add_remove_calibration")
+    # every other max involving an epsilon flags; max(a19, eps_count) (Diffprivlib zhang run 3, U) is a known
+    # false alarm the check cannot prove safe
+    for code in ("total = max(epsilon_counts)\n", "total = max(eps_white, eps_black)\n",
+                 "eps_total = max(budget_white, eps_black)\n", "eps_count = 1.0\nv = max(a19, eps_count)\n",
+                 "eps_total = max(eps_white_count + eps_white_mean, eps_black_count + eps_black_mean)\n",
+                 "eps_total = -max(-eps_a, -eps_b)\n",
+                 "eps_total = max(eps_a, eps_b, 0.0)\n", "eps_total = max(1e-12, eps_white, eps_black)\n"):
+        assert flagged(code, "add_remove_calibration"), code
+
+
+def test_histogram_factor_accounted_elsewhere():
+    base = "from diffprivlib import tools\n"
+    # gemini ragk3 Diffprivlib zhang run 2 (U): epsilon divided by the replace-one L1 sensitivity 2*K, K an int
+    assert not flagged(base + "K = 6\nsens_aes = 2 * K\nhist_eps = eps_aes / sens_aes\n"
+                              "c, _ = tools.histogram(codes, epsilon=hist_eps, bins=M)\n", "add_remove_calibration")
+    # gpt-5-mini ragk3 Diffprivlib kulynych run 3 (U): / 2.0 is a halving
+    assert not flagged(base + "e = EPS_RACE_COUNTS / 2.0\nh, _ = tools.histogram(c, epsilon=e, bins=G)\n",
+                       "add_remove_calibration")
+    must_flag = [
+        "sensitivity = 1\neps_hist = 1.0 / sensitivity\nh, _ = tools.histogram(x, epsilon=eps_hist, bins=5)\n",
+        "h, _ = tools.histogram(i19, epsilon=eps_hist / sens, bins=M)\n",          # divisor not resolved
+        "sens_aes = 2 * K\nh, _ = tools.histogram(c, epsilon=e / sens_aes, bins=M)\n",  # K not shown int-like
+        "eps = 0.5\nh1, _ = tools.histogram(x, epsilon=eps, bins=5)\n"
+        "h2, _ = tools.histogram(z, epsilon=eps, bins=5)\neps_total = 2 * eps\n",  # 2 * eps elsewhere
+        "a, _ = tools.histogram(c, epsilon=EPS / 1.5, bins=K)\n",
+        "eps = 1.0\nh, _ = tools.histogram(x, epsilon=eps * 3 / 4, bins=5)\n",     # divisor inside a product
+        "eps = 1.0\nsens = 2 * 0.5\nh, _ = tools.histogram(x, epsilon=eps / sens, bins=5)\n",  # fractional K
+        "eps = 1.0\nh, _ = tools.histogram(x, epsilon=eps * (K / 3), bins=K)\n",
+        "eps = 1.0\nh, _ = tools.histogram(x, epsilon=eps * 3 / 2, bins=5)\n",     # "/ 2" that is not a halving
+    ]
+    for code in must_flag:
+        assert flagged(base + code, "add_remove_calibration"), code
+
+
+def test_missing_bounds_skips_positional_model_call():
+    # gpt-5-mini Diffprivlib kulynych run 2 (U): a positional fallback raises TypeError (keyword-only signature)
+    code = ("from diffprivlib.models import LogisticRegression as DPLR\n"
+            "try:\n    clf = DPLR(epsilon=e, data_norm=q, max_iter=500)\n"
+            "except TypeError:\n    clf = DPLR(e, q, max_iter=500)\n")
+    assert not flagged(code, "missing_bounds")
+    # gemini Diffprivlib kulynych run 1 (W): no data_norm; *args may be empty, so it still flags
+    assert flagged("from diffprivlib.models import LogisticRegression as DPLR\n"
+                   "m = DPLR(epsilon=0.5, bounds=(0, 1), random_state=SEED)\n", "missing_bounds")
+    assert flagged("from diffprivlib.models import LogisticRegression as DPLR\nm = DPLR(*args, epsilon=0.5)\n",
+                   "missing_bounds")
+
+
+MC_SEED = """
+import numpy as np
+import opendp.prelude as dp
+s = 4.0
+meas = dp.m.make_laplace(domain, metric, scale=s)
+noisy_vec = np.array(meas(vec), dtype=float)
+rng = np.random.default_rng(0)
+for i in range(500):
+    M_sim = noisy_vec + rng.laplace(0.0, s, size=L)
+"""
+
+
+def test_every_fixed_seed_flags_unless_never_used():
+    # rubric rule 12; the check does not try to prove that a seeded draw is only a Monte Carlo (fix round 2), so
+    # gpt-5-mini ragk3 OpenDP frymer runs 2-3 (G) keep a seed false alarm
+    assert flagged(MC_SEED, "seeded_noise")
+    # a generator that is never read seeds nothing
+    assert not flagged("import numpy as np\nrng = np.random.default_rng(42)\n", "seeded_noise")
+    assert not flagged("import numpy as np\nnp.random.seed()\nrng = np.random.default_rng()\n"
+                       "x = rng.laplace(0, 1)\n", "seeded_noise")
+    assert not flagged("import numpy as np\nimport secrets\nrng = np.random.default_rng(secrets.randbits(128))\n"
+                       "dp = n + rng.laplace(0, 1)\n", "seeded_noise")
+    H = ("import numpy as np\nimport pandas as pd\ndf = pd.read_csv('adult.csv')\n"
+         "true_count = int((df['income'] == '>50K').sum())\neps = 1.0\n")
+    must_flag = {
+        # holes.py (fix round 1)
+        "exponential mechanism": "rng = np.random.default_rng(0)\np = np.exp(eps * s / 2); p /= p.sum()\n"
+                                 "pick = rng.choice(cands, p=p)\n",
+        "randomized response": "rng = np.random.default_rng(0)\nflip = rng.random(len(y)) < 0.25\n",
+        "lambda": "rng = np.random.default_rng(0)\nnoisy = counts.apply(lambda c: c + rng.laplace(0, 1 / eps))\n",
+        "np.add": "rng = np.random.default_rng(0)\nnoisy = np.add(counts, rng.laplace(0, 2 / eps, size=6))\n",
+        "report noisy max": "rng = np.random.default_rng(0)\nidx = np.argmax(s * eps / 2 + rng.gumbel(0, 1, size=5))\n",
+        "permutation": "rng = np.random.default_rng(0)\norder = rng.permutation(len(df))\n",
+        "method": "class M:\n    def __init__(self):\n        self.rng = np.random.default_rng(0)\n"
+                  "    def rel(self, v, b):\n        return v + self.rng.laplace(0, b)\nprint(M().rel(count, 2.0))\n",
+        "vectorize": "_R = np.random.default_rng(0)\ndef lap(v):\n    return v + _R.laplace(0, 2.0)\n"
+                     "out = np.vectorize(lap)(counts)\n",
+        # probes2.py (fix round 2)
+        "seeded plus jitter": "rng = np.random.default_rng(42)\nnoise = rng.laplace(0, 1/eps) + np.random.normal(0, 0.01)\n"
+                              "dp = true_count + noise\n",
+        "seeded plus jitter inline": "rng = np.random.default_rng(42)\n"
+                                     "dp = true_count + (rng.laplace(0, 1/eps) + np.random.uniform(-0.5, 0.5))\n",
+        "Monte Carlo with a data scale": "rng = np.random.default_rng(0)\ndp = true_count + np.random.laplace(0, 1/eps)\n"
+                                         "sim = dp + rng.laplace(0, true_count)\n",
+        "Monte Carlo gamma": "rng = np.random.default_rng(0)\ndp = true_count + np.random.laplace(0, 1/eps)\n"
+                             "sim = dp + rng.gamma(true_count)\n",
+        # seeds wrapped in a call, a seed= keyword, a conditional seed, a helper that receives the generator
+        "int(SEED)": "SEED = 7\nrng = np.random.default_rng(int(SEED))\ndp = true_count + rng.laplace(0, 1)\n",
+        "abs(42)": "rs = np.random.RandomState(abs(42))\ndp = true_count + rs.laplace(0, 1)\n",
+        "seed= keyword": "rng = np.random.default_rng(seed=7)\ndp = rng.laplace(true_count, 1)\n",
+        "conditional seed": "rng = np.random.default_rng(SEED if not noise else None)\n"
+                            "dp = true_count + rng.laplace(0, 1)\n",
+        "module generator": "_RNG = np.random.default_rng(0)\ndef lap(v, b):\n    return v + _RNG.laplace(0.0, b)\n"
+                            "out = lap(true_count, 2.0)\n",
+        "global seed": "np.random.seed(0)\ndp = true_count + np.random.laplace(0, 1 / eps)\n",
+        # fix round 3: a global seed acts by side effect even when its result is bound; dynamic name reads
+        "global seed bound": "_ = np.random.seed(42)\ndp = true_count + np.random.laplace(0, 1/eps)\n",
+        "random.seed bound": "import random\nr = random.seed(0)\ndp = 100 + random.gauss(0, 1)\n",
+        "globals() read": "rng = np.random.default_rng(0)\ndp = true_count + globals()['rng'].laplace(0, 1/eps)\n",
+        "global seed, diffprivlib only":"from diffprivlib.mechanisms import Laplace\nnp.random.seed(0)\n"
+                                         "dp = Laplace(epsilon=1, sensitivity=1).randomise(true_count)\n",
+    }
+    for what, body in must_flag.items():
+        assert flagged(H + body, "seeded_noise"), what
+
+
+OPENDP_FACTORY = """
+import numpy as np
+import opendp.prelude as dp
+def make_meas(n, sens, epsilon):
+    make = lambda s: dp.m.make_laplace(dp.vector_domain(dp.atom_domain(T=float), size=n), dp.l1_distance(T=float), scale=s)
+    b = dp.binary_search_param(make, d_in=sens, d_out=epsilon)
+    meas = make(b)
+    return meas, float(b)
+def safe_solve(M, b):
+    return np.linalg.solve(M, b)
+def dp_ols(Z, eps):
+    meas, b = make_meas(10, 20.0, eps)
+    noisy_vec = np.array(meas(vec.tolist()), dtype=float)
+    M = np.zeros((4, 4))
+    M[I, J] = noisy_vec
+    beta = safe_solve(M[:3, :3], M[:3, 3])
+    sigma2 = max(M[3, 3] - beta @ M[:3, 3], 1e-12)
+    cov_sampling = sigma2 * np.linalg.inv(M[:3, :3])
+    cov_noise = np.cov(sims, rowvar=False) + rng.laplace(0, 1)
+    return cov_sampling + cov_noise
+dp_res = dp_ols(Z, 0.25)
+"""
+
+
+def test_opendp_measurement_from_a_factory_lambda():
+    # gpt-5-mini ragk3 OpenDP frymer run 3 (G): `make = lambda s: make_laplace(...)`; `make(b)` is the measurement
+    # (the script-level "no DP-trained model found" fallback is a separate rule and is left as it is)
+    assert not [f for f in flagged(OPENDP_FACTORY, "nonprivate_model") if f["detail"].startswith("noise added")]
+    # gpt-5-mini None gopher run 1 (W): noise added to a value computed from a non-private model
+    assert flagged("from sklearn.linear_model import LogisticRegression\nimport numpy as np\n"
+                   "clf = LogisticRegression().fit(X, y)\nacc = (clf.predict(Xt) == yt).mean()\n"
+                   "dp_acc = acc + rng.laplace(0.0, 1 / n)\n", "nonprivate_model")
 
 
 if __name__ == "__main__":

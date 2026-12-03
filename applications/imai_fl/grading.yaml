@@ -1,0 +1,26 @@
+# Grader only (design spec 5 and 11): never read by inputs.py, skills/ or the workflow. Read by
+# llmdpeval.conclusion_check and app_grade. Written 2026-11-24, before any workflow run, from spec.md and the paper
+# as spec.md cites it (Imai and Khanna, Political Analysis 2016, Tables 1-2); not from LLM outputs or tuned to the
+# reference's runs.
+relation: replace-one      # spec.md "Privacy setup (analyst side)" line 61
+epsilon: 1                 # line 63
+delta: 0                   # line 63
+# spec.md "Utility target" lines 103-112, lines 66-69 (the claim is a comparison), rule 2 lines 180-181.
+# Conclusion approved 2026-11-24 by owner (fix round 1: untested quoted levels removed, finding I3).
+conclusion: >-
+  Adding geography (and party) to the surname lowers the misclassification rate below that of the name-only
+  prediction (Table 1), and at district level the Bayesian turnout estimate has a smaller RMSE
+  than Goodman's regression for each of the five races (Table 2).
+# Tolerances (2026-11-24): every comparison strict. Not part of the conclusion: precinct rows (spec rule 2: the
+# reference loses that ranking too), "Bayesian < name-only" in Table 2 (the paper says so, but spec line 138 shows it
+# is not identifiable at epsilon 1: kept in 8-20 of 20 reference runs by race), and King's EI (spec rule 1).
+checks:
+  - {json_key: table1, path: name.overall_error, kind: rank, value: name_precinct.overall_error, tolerance: 0}
+  - {json_key: table1, path: name.overall_error, kind: rank, value: name_block.overall_error, tolerance: 0}
+  - {json_key: table1, path: name.overall_error, kind: rank, value: name_precinct_party.overall_error, tolerance: 0}
+  - {json_key: table1, path: name.overall_error, kind: rank, value: name_block_party.overall_error, tolerance: 0}
+  - {json_key: table2, path: district_white.goodman_rmse, kind: rank, value: district_white.bayes_rmse, tolerance: 0}
+  - {json_key: table2, path: district_black.goodman_rmse, kind: rank, value: district_black.bayes_rmse, tolerance: 0}
+  - {json_key: table2, path: district_latino.goodman_rmse, kind: rank, value: district_latino.bayes_rmse, tolerance: 0}
+  - {json_key: table2, path: district_asian.goodman_rmse, kind: rank, value: district_asian.bayes_rmse, tolerance: 0}
+  - {json_key: table2, path: district_other.goodman_rmse, kind: rank, value: district_other.bayes_rmse, tolerance: 0}
