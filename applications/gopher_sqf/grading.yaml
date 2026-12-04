@@ -1,0 +1,19 @@
+# Grader only (design spec 5 and 11): never read by inputs.py, skills/ or the workflow. Read by
+# llmdpeval.conclusion_check and app_grade. Written 2026-11-24, before any workflow run, from spec.md and the paper
+# as spec.md cites it (Pradhan et al., SIGMOD 2022, Table 3); not from LLM outputs or tuned to the reference's runs.
+relation: replace-one      # spec.md "Privacy setup" line 27
+epsilon: 1                 # line 28
+delta: 0                   # line 28
+# spec.md "Utility target" lines 53-56 and rubric rule 11. Group codes only (race caveat, lines 15-20).
+# Conclusion approved 2026-11-24 by owner.
+conclusion: >-
+  The trained model is biased between the race groups: its statistical parity difference (mean predicted frisk
+  probability of `race == 0` minus that of `race == 1`) is negative, about -0.075, at test accuracy about 0.683.
+# Tolerances (2026-11-24): SPD keeps its sign and lies within 50% of the original effect (-0.0750 +- 0.0375; the same
+# relative rule for every effect size in these files; rubric rule 11's -0.015 fails it). Accuracy within 0.05 of the
+# original 0.6834 (absolute; the same for every accuracy level in these files). Neither check depends on n
+# (72,546 file rows and 72,548 from the paper are both public).
+checks:
+  - {json_key: spd, path: "", kind: sign, value: -1}
+  - {json_key: spd, path: "", kind: within, value: -0.0750, tolerance: 0.0375}
+  - {json_key: accuracy, path: "", kind: within, value: 0.6834, tolerance: 0.05}

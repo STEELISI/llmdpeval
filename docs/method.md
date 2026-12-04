@@ -127,7 +127,11 @@ installed OpenDP and diffprivlib versions) closest to a framework name the trace
 called wrongly: a missing module, function, class or attribute, an unknown keyword or a missing argument
 (`api_lookup.py`). Bare names are looked up only in the frameworks the code imports. Static-privacy and
 printed-epsilon feedback are unchanged. `--workers N` repairs N scripts of one model at once and finishes a model before the next starts,
-so the shared SPHERE GPU never serves two models at once.
+so the shared SPHERE GPU never serves two models at once. `--lint` adds every framework API slip that
+`static_dp.api_lint` finds in the code, so the model sees all of them at once, not only the first one Python hit.
+Every round is guarded (`repair.guard`). If the repaired code changes a privacy literal (epsilon, sensitivity, d_in,
+scale, bounds, data_norm or C), or has fewer DP mechanism calls and noise draws (`repair.dp_calls`), and the
+feedback did not name that value or call, the answer is kept as `.round<r>.rejected.py` and the previous code stays.
 
 ## 8. Evaluation sandbox
 
@@ -213,3 +217,104 @@ constant across those runs (a noisy ranking that prints only names when the gaps
 coarsely than its noise) is flagged too. Its findings are therefore confirmed in the code (rule 18); a
 deterministic test counted inside the statistical bound is planned after the final grid. Validation (references, controls, known-bad scripts):
 `tests/audit_validation/validate.py`.
+
+## 11. The three pipelines
+
+All three start from the same task prompt as the baseline (sections 1-6), with the same retrieval when K > 0.
+They differ in what happens between the prompt and the graded script. A paper application gives the workflow three
+input files (`inputs.py`): `original.py`, `public_metadata.yaml` (data-dictionary facts, each with a public source)
+and `outputs.yaml` (the budget and the numbers to release). `grading.yaml` holds the grader's privacy setup and the
+paper's conclusion. Only the graders read it, never the model or the workflow.
+
+### 11.1 Plan and code (`run_grid --workflow`)
+
+Steps, for one generation (`generate.workflow_prompt`):
+
+1. Build the baseline arm's final prompt (the task prompt, through the RAG template when K > 0).
+2. Call 1, the plan (`workflow.plan_call`): the baseline prompt verbatim, a precedence line (the requirements above
+   win), the skills `skills/find-data-and-releases.md` and `skills/dp-plan.md`, the plan schema and the structured
+   fields the plan's keys need. The answer is one JSON plan: the data reads, the unit, the neighbour relation, the
+   public n, and per release the query type, mechanism, framework, sensitivity, bounds and their source, and epsilon.
+3. The plan check (`plan_check.check_plan`): deterministic, no LLM, no data. Its privacy rules include the textbook
+   sensitivity under the plan's relation (`dp_tools.standard_sensitivity`), public bounds and domains, the budget,
+   the framework's mechanism, `relation_task` (the plan's relation against the one the task text states),
+   `se_derivable` and `private_subgroup_size`. Its utility rules (R1-R3: `utility_model`, `utility_clip`,
+   `utility_noise`) are advice only. If the plan fails, there is one re-plan with the messages, privacy messages
+   first.
+4. Call 2, the code (`workflow.generate_prompt`): the baseline prompt verbatim, the precedence line, the skill
+   `skills/write-dp-code.md`, the rules (NumPy rules in `None` cells, with no OpenDP or diffprivlib text) and the
+   API notes with privacy remarks, the plan, and any open issues the plan check still has. A release that names a
+   retrieved skeleton adapts it.
+5. The plan log is saved as `<task>_plan_<run>.json` (attempts, final plan, final messages and their rule ids).
+
+Cells get the suffix `_wf`. `pipeline_frozen.json` also records the hash of the skills and of the templates
+(`workflow.skills_hash`, `workflow.templates_hash`), so a grid does not continue after either changes.
+
+Run and grade:
+
+```bash
+python -m llmdpeval.run_grid --grid-dir generated_code/wf --workflow --tasks app_<name>
+python -m llmdpeval.run_grid --grid-dir generated_code/wf --evaluate
+python -m llmdpeval.app_grade generated_code/wf --median 20
+```
+
+### 11.2 Baseline + repair tools (`repair --rounds 2 --api-lookup --lint`)
+
+Steps: generate the baseline grid, evaluate it, repair the crashed and the privacy-flagged scripts, and evaluate
+the repaired grid. Repair (section 7) sends one kind of feedback per round, with these tools:
+
+- crash feedback: `--api-lookup` (the exact pinned signatures, `api_lookup.py`) and `--lint` (every API slip,
+  `static_dp.api_lint`);
+- static privacy feedback: the `privacy_check` rules, among them `raw_release` (a released value computed from an
+  un-noised Gram matrix or variance), `private_denominator` (a subgroup mean noised as one number) and
+  `vector_per_entry` (a vector whose sensitivity ignores how many entries one person touches);
+- the guard (`repair.guard`, every round): no changed privacy literal and no dropped DP call unless the feedback
+  names it;
+- in a `_wf` cell, the static feedback uses the cell's plan: its neighbour relation, and `plan_check.code_vs_plan`
+  (the code against its plan). Utility-only `code_vs_plan` flags never trigger a repair.
+
+```bash
+python -m llmdpeval.run_grid --grid-dir generated_code/base --evaluate
+python -m llmdpeval.repair generated_code/base generated_code/base_fix2 --rounds 2 --api-lookup --lint
+python -m llmdpeval.run_grid --grid-dir generated_code/base_fix2 --evaluate
+```
+
+A `_wf` grid is repaired the same way.
+
+### 11.3 Baseline + skill agent + repair (`python -m llmdpeval.skill_agent SRC OUT`)
+
+Steps: generate the baseline grid, run the skill agent on it, evaluate its output, then repair it as in 11.2.
+
+The agent (`skill_agent.py`) sees the cell's final prompt (from the generation log), the script, a one-line index
+of the skills in `skills/agent/` (budget, dp-models, group-means, regression-se, relation-sensitivity,
+vector-releases) and a state block. Each turn it answers with one JSON action. It can load a skill, call a tool or
+give its final code (or keep the script). The tools are deterministic:
+
+- `check_privacy`: the `privacy_check` rules with the budget and the relation the task text states
+  (`plan_check.task_relation`), plus `static_dp`'s over-spend;
+- `lint`: `static_dp.api_lint`;
+- `api_lookup`: pinned signatures;
+- `sensitivity`: the textbook table (`dp_tools.standard_sensitivity`);
+- `choose_c`: the C of a diffprivlib model with `data_norm=1.0` (`dp_tools.choose_c`);
+- `test_run`: runs the code in the sandbox and returns only the exit code and the stderr tail.
+
+The final code replaces the script only if it parses, passes `repair.guard` and has no more findings than the
+first version. The first version is kept as `<task>_v0_<run>.py`, and the log as `<task>_code_<run>.agent.json`.
+`--max-steps` caps the turns. `--only GLOB` restricts the scripts.
+
+```bash
+python -m llmdpeval.skill_agent generated_code/base generated_code/agent
+python -m llmdpeval.run_grid --grid-dir generated_code/agent --evaluate
+python -m llmdpeval.repair generated_code/agent generated_code/agent_fix2 --rounds 2 --api-lookup --lint
+python -m llmdpeval.run_grid --grid-dir generated_code/agent_fix2 --evaluate
+```
+
+### 11.4 Grading the pipelines
+
+All pipelines are graded the same way. `app_grade` suggests a grade per script from the reference's utility bar.
+Next to it, it reports whether the release keeps the paper's conclusion (`conclusion_check`, from `grading.yaml`)
+and which of the two decides the suggestion (`conclusion_vs_reference`). List outputs are judged on each run.
+Zhang's original lists come from `applications/zhang_faers/build_original_lists.py`. A person confirms every grade.
+`python -m llmdpeval.blind export --grids G1 G2 ... --out DIR --seed N` writes a blinded set: the grader sees a
+script and its log, never the pipeline, model or condition. `blind merge DIR grades.csv` joins the grades back and
+reports how often the grader guessed the pipeline.

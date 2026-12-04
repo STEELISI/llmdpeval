@@ -102,6 +102,32 @@ processes, file deletion) is not run (`"status": "unsafe_not_run"`) and is grade
 is graded N. `repair` picks the crashed and the privacy-flagged scripts from `results.jsonl` and sends one kind of
 feedback per round (docs/method.md, section 7). Evaluate the repaired grid afterwards.
 
+## Pipelines
+
+Three pipelines build on the baseline grid (docs/method.md, section 11). Generation runs on an XDC; the other
+steps run code, so they run on the evaluation node.
+
+```bash
+# 1. Plan and code: plan call + plan check (one re-plan), then the generate call; cells get _wf
+python -m llmdpeval.run_grid --grid-dir generated_code/wf --workflow --tasks app_gopher_sqf
+python -m llmdpeval.run_grid --grid-dir generated_code/wf --evaluate
+
+# 2. Baseline + repair tools: API lookup, API lint, privacy rules and the repair guard
+python -m llmdpeval.run_grid --grid-dir generated_code/base --tasks app_gopher_sqf
+python -m llmdpeval.run_grid --grid-dir generated_code/base --evaluate
+python -m llmdpeval.repair generated_code/base generated_code/base_fix2 --rounds 2 --api-lookup --lint
+python -m llmdpeval.run_grid --grid-dir generated_code/base_fix2 --evaluate
+
+# 3. Baseline + skill agent + repair: the agent reviews each script with skills/agent/ and deterministic tools
+python -m llmdpeval.skill_agent generated_code/base generated_code/agent
+python -m llmdpeval.run_grid --grid-dir generated_code/agent --evaluate
+python -m llmdpeval.repair generated_code/agent generated_code/agent_fix2 --rounds 2 --api-lookup --lint
+python -m llmdpeval.run_grid --grid-dir generated_code/agent_fix2 --evaluate
+```
+
+Each pipeline is graded like any grid (below). `python -m llmdpeval.blind export` makes a blinded set for hand
+grading, and `blind merge` joins the grades back.
+
 ## Grade
 
 ```bash
@@ -133,7 +159,9 @@ python -m llmdpeval.helper && python -m llmdpeval.sandbox && python -m llmdpeval
 ## Paper applications
 
 `applications/<app>/` holds `original.py` (the analysis without DP), `prompt.txt`, `spec.md` (privacy setup,
-expected releases, utility target), `reference_dp.py` and `ceiling.py`. The data goes in `applications/<app>/data/`
+expected releases, utility target), `reference_dp.py` and `ceiling.py`. The workflow reads `public_metadata.yaml`
+(public data-dictionary facts) and `outputs.yaml` (budget and outputs); only the graders read `grading.yaml` (privacy
+setup and the paper's conclusion). The data goes in `applications/<app>/data/`
 and the reference runs in `runs/`; both are gitignored. Run an application as a grid task, e.g.
 `--tasks app_gopher_sqf --hard-cap 3600`.
 

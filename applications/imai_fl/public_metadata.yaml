@@ -1,0 +1,160 @@
+# Data-dictionary facts only, each with its source. See llmdpeval/inputs.py for the rules.
+dataset: 2008 Florida voter file (de-identified), as used by Imai and Khanna, Political Analysis 24(2) 2016
+source: Imai and Khanna replication package, Harvard Dataverse doi:10.7910/DVN/SVY5VF v1.0 (FL.Anon.RData)
+files: [voters.parquet]
+row_meaning:
+  text: one row per registered voter who reported a race
+  source: Imai and Khanna 2016, Table 1 notes (voters with self-reported race)
+counts:
+  - name: rows (registered voters with a self-reported race)
+    value: 9247810
+    source: Imai and Khanna 2016, Table 1 notes
+columns:
+  District:
+    type: categorical
+    domain: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+    note: congressional district
+    source: released replication file FL.Anon.RData (format)
+  Precinct:
+    type: id
+    note: voting precinct id, de-identified; the id set is the set of Precinct values in the released file
+    source: released replication file FL.Anon.RData (format)
+  Block:
+    type: id
+    note: Census block id, de-identified; the id set is the set of Block values in the released file
+    source: released replication file FL.Anon.RData (format)
+  PID:
+    type: categorical
+    domain: [0, 1, 2]
+    note: party registration code
+    source: released replication file FL.Anon.RData (format); party table bundled with the R package wru 0.0-1 (pid table, one row per PID value)
+  vote08:
+    type: categorical
+    domain: [0, 1]
+    note: turnout in the 2008 general election (the outcome of the paper's Table 2)
+    source: released replication file FL.Anon.RData (format); Imai and Khanna 2016, Table 2
+  SR.WHI:
+    type: categorical
+    domain: [0, 1]
+    note: self-reported race White (indicator)
+    source: released replication file FL.Anon.RData (format); Imai and Khanna 2016, Table 1 (self-reported race, five categories)
+  SR.BLA:
+    type: categorical
+    domain: [0, 1]
+    note: self-reported race Black (indicator)
+    source: released replication file FL.Anon.RData (format); Imai and Khanna 2016, Table 1 (self-reported race, five categories)
+  SR.HIS:
+    type: categorical
+    domain: [0, 1]
+    note: self-reported race Latino (indicator)
+    source: released replication file FL.Anon.RData (format); Imai and Khanna 2016, Table 1 (self-reported race, five categories)
+  SR.ASI:
+    type: categorical
+    domain: [0, 1]
+    note: self-reported race Asian (indicator)
+    source: released replication file FL.Anon.RData (format); Imai and Khanna 2016, Table 1 (self-reported race, five categories)
+  SR.OTH:
+    type: categorical
+    domain: [0, 1]
+    note: self-reported race Other (indicator)
+    source: released replication file FL.Anon.RData (format); Imai and Khanna 2016, Table 1 (self-reported race, five categories)
+  p_whi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(race | surname)
+    source: 2000 US Census surname list
+  r_prc_whi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(precinct | race)
+    source: 2010 US Census tables
+  r_blk_whi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(block | race)
+    source: 2010 US Census tables
+  r_pid_whi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(party | race)
+    source: party table bundled with the R package wru (0.0-1, pid table)
+  p_bla:
+    type: numeric
+    range: [0, 1]
+    note: Pr(race | surname)
+    source: 2000 US Census surname list
+  r_prc_bla:
+    type: numeric
+    range: [0, 1]
+    note: Pr(precinct | race)
+    source: 2010 US Census tables
+  r_blk_bla:
+    type: numeric
+    range: [0, 1]
+    note: Pr(block | race)
+    source: 2010 US Census tables
+  r_pid_bla:
+    type: numeric
+    range: [0, 1]
+    note: Pr(party | race)
+    source: party table bundled with the R package wru (0.0-1, pid table)
+  p_his:
+    type: numeric
+    range: [0, 1]
+    note: Pr(race | surname)
+    source: 2000 US Census surname list
+  r_prc_his:
+    type: numeric
+    range: [0, 1]
+    note: Pr(precinct | race)
+    source: 2010 US Census tables
+  r_blk_his:
+    type: numeric
+    range: [0, 1]
+    note: Pr(block | race)
+    source: 2010 US Census tables
+  r_pid_his:
+    type: numeric
+    range: [0, 1]
+    note: Pr(party | race)
+    source: party table bundled with the R package wru (0.0-1, pid table)
+  p_asi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(race | surname)
+    source: 2000 US Census surname list
+  r_prc_asi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(precinct | race)
+    source: 2010 US Census tables
+  r_blk_asi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(block | race)
+    source: 2010 US Census tables
+  r_pid_asi:
+    type: numeric
+    range: [0, 1]
+    note: Pr(party | race)
+    source: party table bundled with the R package wru (0.0-1, pid table)
+  p_oth:
+    type: numeric
+    range: [0, 1]
+    note: Pr(race | surname)
+    source: 2000 US Census surname list
+  r_prc_oth:
+    type: numeric
+    range: [0, 1]
+    note: Pr(precinct | race)
+    source: 2010 US Census tables
+  r_blk_oth:
+    type: numeric
+    range: [0, 1]
+    note: Pr(block | race)
+    source: 2010 US Census tables
+  r_pid_oth:
+    type: numeric
+    range: [0, 1]
+    note: Pr(party | race)
+    source: party table bundled with the R package wru (0.0-1, pid table)

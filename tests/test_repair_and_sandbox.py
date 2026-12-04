@@ -218,7 +218,8 @@ def test_app_grade_odd_shapes():
     otop = privacy_check.final_json((APP_DIR / "zhang_faers" / "runs" / "original_run.txt").read_text())["top100"]
     odd = {"dp_significant": [], "dp_top100": otop[:65],
            "true_original_significant": list(range(z["true"]["n_significant"])), "true_original_top100": 5}
-    assert app_grade.zhang(odd, z, APP_DIR / "zhang_faers")[0] == "keeps"
+    # no crash on odd shapes; with the grader's original list on disk the empty significant set loses
+    assert app_grade.zhang(odd, z, APP_DIR / "zhang_faers")[0] in ("keeps", "loses")
     im = ceiling("imai_fl")
     assert app_grade.imai({"dp_table1": [1], "dp_table2": "x"}, im)[0] == "unparseable"
     assert app_grade.utility(APP_DIR / "gopher_sqf", [1, 2])[0] == "unparseable"
@@ -295,8 +296,11 @@ def test_halved_histogram_epsilon_not_flagged():
 def test_seeded_noise_flagged_only_on_dp_noise():
     from llmdpeval import privacy_check
     rule = lambda code: [f for f in privacy_check.check(code) if f["rule"] == "seeded_noise"]
+    # a seeded generator counts when its draws reach a release (rubric rule 12); a global seed always counts
     assert rule("import numpy as np\nnp.random.seed(0)\n")
-    assert rule("import numpy as np\nrng = np.random.default_rng(42)\n")
+    assert rule("import numpy as np\nrng = np.random.default_rng(42)\ndp = n + rng.laplace(0, 1)\n")
+    assert not rule("import numpy as np\nrng = np.random.default_rng(42)\n")
+    assert not rule("import numpy as np\nnp.random.seed()\n")
     assert rule("from diffprivlib.models import LogisticRegression\nm = LogisticRegression(random_state=1)\n")
     assert rule("import diffprivlib as dp\nh = dp.tools.histogram([1], epsilon=1, random_state=7)\n")
     assert not rule("import numpy as np\nrng = np.random.default_rng()\n")
@@ -342,6 +346,17 @@ def test_api_lookup_only_with_flag(monkeypatch):
     assert "diffprivlib.mechanisms.Laplace(" not in repair.repair_prompt("P", "import diffprivlib\n", err)
     monkeypatch.setattr(repair, "API_LOOKUP", True)
     assert "diffprivlib.mechanisms.Laplace(" in repair.repair_prompt("P", "import diffprivlib\n", err)
+
+
+def test_lint_only_with_flag(monkeypatch):  # 12-02: static_dp.api_lint named 16 of 31 final workflow crashes
+    code = "from diffprivlib.mechanisms import Laplace\nm = Laplace(epsilon=1, sensitivity=1, accountant=None)\n"
+    err = "TypeError: Laplace.__init__() got an unexpected keyword argument 'accountant'"
+    monkeypatch.setattr(repair, "LINT", False)
+    assert "Static API check" not in repair.repair_prompt("P", code, err)
+    monkeypatch.setattr(repair, "LINT", True)
+    p = repair.repair_prompt("P", code, err)
+    assert "Static API check" in p and "accountant" in p.split("Static API check", 1)[1]
+    assert "Static API check" not in repair.repair_prompt("P", "x = 1\n", "ValueError: x")  # nothing found: no block
 
 
 def test_parallel_repair_runs_one_model_at_a_time(monkeypatch, tmp_path):
@@ -420,6 +435,101 @@ def test_azure_retries_rate_limit(monkeypatch):
     monkeypatch.setattr(helper.time, "sleep", lambda s: None)
     llm = helper.AzureResponsesLLM(model="gpt-5-mini")
     assert llm.complete("p").text == "ok" and len(calls) == 2
+
+
+
+# ---- arm 2: the repair guard, DP-call count, utility-only flags and the plan's relation in _wf cells -------------
+from test_plan_check import LR_PLAN, LR_STDOUT, lr_code  # noqa: E402
+
+EPS1 = "from diffprivlib.mechanisms import Laplace\nx = Laplace(epsilon=0.5, sensitivity=2).randomise(3)\nprint(1/0)\n"
+
+
+class ScriptLLM:
+    def __init__(self, *answers):
+        self.answers, self.prompts = list(answers), []
+
+    def complete(self, prompt):
+        self.prompts.append(prompt)
+        return self.answers.pop(0)
+
+
+def _crash(err):
+    return {"runnable": "False", "returncode": 1, "stdout": "",
+            "stderr": f'Traceback (most recent call last):\n  File "s.py", line 3, in <module>\n{err}\n'}
+
+
+def test_guard_rejects_a_privacy_literal_the_error_does_not_name(monkeypatch, tmp_path):
+    changed = EPS1.replace("epsilon=0.5", "epsilon=2.0").replace("print(1/0)", "print(x)")
+    monkeypatch.setattr(repair, "run_sandboxed", lambda p: _crash("ZeroDivisionError: division by zero"))
+    f = tmp_path / "t_code_1.py"
+    f.write_text(EPS1, encoding="utf-8")
+    log = repair.repair_loop(ScriptLLM(f"```python\n{changed}```"), f, "PROMPT", rounds=1, task_prompt="TASK")
+    assert f.read_text(encoding="utf-8") == EPS1  # the previous round's code is kept
+    assert log[0]["guard"]["decision"] == "rejected" and "epsilon" in log[0]["guard"]["changed"]
+    assert f.with_suffix(".round1.rejected.py").read_text(encoding="utf-8") == changed
+    assert repair.guard(EPS1, changed, "ValueError: Epsilon must be at most 1") is None  # the error names it
+    lst = "from diffprivlib.tools import mean\nm = mean([1], epsilon=0.5, bounds=[0, 1])\n"
+    assert repair.guard(lst, lst.replace("bounds=[0, 1]", "bounds=(0.0, 1.0)"), "TypeError") is None  # same values
+    c = ("from diffprivlib.models import LogisticRegression as L\nC_MODEL = 0.0972\n"
+         "m = L(epsilon=0.6, C=C_MODEL, data_norm=1.0)\n")
+    after = c.replace("C=C_MODEL", "C=1.0").replace("C_MODEL = 0.0972", "C_MODEL = 1.0")
+    assert "C" in repair.guard(c, after, "ValueError: something else")["changed"]  # C is protected
+    assert repair.guard(c, after, "utility: C spends too much of the model's epsilon on the slack") is None
+    loop = "c = 0\nfor x in range(3):\n    c += 1\n"
+    assert repair.guard(loop, loop.replace("c = 0", "c = 5"), "x") is None  # a variable named c is not C
+
+
+def test_dp_calls_counts_invocations_and_draws_not_built_measurements():
+    noise5 = "import numpy as np\n" + "".join(f"v{i} = {i} + np.random.laplace(0, 2)\n" for i in range(5))
+    built = ("import opendp.prelude as dp\n"
+             "m = dp.m.make_laplace(dp.atom_domain(T=float), dp.absolute_distance(T=float), 1.0)\n")
+    assert repair.dp_calls(noise5) == 5 and repair.dp_calls(built) == 0  # building is not using
+    assert repair.dp_calls(built + "print(m(1.0))\nprint(m.map(1))\n") == 2
+    assert repair.dp_calls("from diffprivlib.mechanisms import Laplace\n"
+                           "Laplace(epsilon=1, sensitivity=1).randomise(3)\n") == 1
+    assert repair.dp_calls("print(7508)\n") == 0 and repair.dp_calls("def (:\n") is None
+
+
+def test_utility_only_flag_does_not_trigger_repair(monkeypatch, tmp_path):
+    """A DP-correct model whose C differs from its plan's is a utility flag only: ok after round 0, no LLM call."""
+    assert [m.rule for m in repair.plan_check.code_vs_plan(lr_code(0.5), LR_PLAN)] == ["utility_model_args"]
+    monkeypatch.setattr(repair, "run_sandboxed", lambda f: {"runnable": "True", "returncode": 0,
+                                                            "stdout": LR_STDOUT, "stderr": ""})
+    f = tmp_path / "app_x_code_1.py"
+    f.write_text(lr_code(0.5), encoding="utf-8")
+    f.with_name("app_x_plan_1.json").write_text(json.dumps({"final_plan": LR_PLAN}), encoding="utf-8")
+    log = repair.repair_loop(ScriptLLM(), f, "PROMPT", rounds=2, task_prompt="TASK", workflow=True)
+    assert [e["status"] for e in log] == ["ok"]
+
+
+HIST_D_IN_1 = ("import opendp.prelude as dp\n"
+               "scale = dp.binary_search_param(lambda s: hist >> dp.m.then_laplace(s), d_in=1, d_out=0.5)\n")
+
+
+def _wf_cell(root, plan, cell="gemini-3.5-flash-lite__OpenDP_thinkon_wf"):
+    src = root / "src"
+    (src / cell).mkdir(parents=True)
+    f = src / cell / "app-gopher-sqf_code_1.py"
+    f.write_text(HIST_D_IN_1, encoding="utf-8")
+    (src / cell / "app-gopher-sqf_plan_1.json").write_text(json.dumps({"final_plan": plan}), encoding="utf-8")
+    (src / "results.jsonl").write_text(json.dumps({"code_file": str(f), "runnable": "True", "stdout": "x\n"}) + "\n",
+                                       encoding="utf-8")
+    return src
+
+
+def test_wf_cells_use_the_plans_relation(tmp_path):
+    tp = load_prompt("app_gopher_sqf", "OpenDP")
+    assert repair.REPLACE_ONE.search(tp)  # the prompt regex alone would say replace-one
+    for relation, want in (("add-remove", False), ("replace-one", True), (None, False)):
+        plan = {"neighbour_relation": relation, "releases": []}
+        flags = repair.static_problems(tp, HIST_D_IN_1, "x\n", workflow=True, plan=plan)
+        assert ("add_remove_calibration" in {f["rule"] for f in flags}) is want, relation
+        assert bool(repair.select_jobs(_wf_cell(tmp_path / str(relation), plan))[1]) is want, relation
+    # a control cell ignores a plan file next to the code: the prompt's relation decides
+    src = _wf_cell(tmp_path / "ctl", {"neighbour_relation": "add-remove", "releases": []},
+                   cell="gemini-3.5-flash-lite__OpenDP_thinkon")
+    assert repair.select_jobs(src)[1]
+    assert repair.is_workflow_cell("m_ragk3_OpenDP_th_code_thinkon_wf") and not repair.is_workflow_cell("m__OpenDP")
 
 
 def test_bedrock_model_builds_openai_like(monkeypatch):

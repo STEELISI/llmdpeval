@@ -16,7 +16,14 @@ GRID/results.jsonl (or --results). With --hand (columns cell, task, run, grade) 
 With --median N, every script that is valid DP (hand grade G, U or P with --hand, else a suggestion of G or U) is
 re-run N times in the sandbox and the same bars are applied to the median release (median_object: the median of
 each number, the majority set of each list of names) -> GRID/app_grades_median.csv, next to the single-run columns.
+Apps whose bars score released lists (LIST_APPS: zhang_faers) are judged per run instead: keeps in at least half.
 Runs are logged in GRID/rerun_app_median.jsonl (resumable).
+Next to each utility verdict: `conclusion` (holds / fails / unchecked), the paper's conclusion from the grader-only
+applications/<app>/grading.yaml (llmdpeval.conclusion_check; design spec 10: dev apps report both), on the single
+run and on the median (list checks such as Zhang's Top-100 on each re-run: holds in at least half of them).
+`conclusion_vs_reference` says, for a G/U suggestion, whether the reference-range bar or the conclusion decides it
+(both pass / both fail / bar only fails / conclusion only fails), so a grid can be reported both ways. Workflow cells (flag `wf` in the cell name) take the privacy setup (budget, delta, neighbour
+relation) for the static flags from grading.yaml; other cells from the app prompt.
 
 Thresholds: +-0.01 around the reference's 20-run range and the per-app analogues below; each app's spec.md
 lists them under its grading notes.
@@ -32,9 +39,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from llmdpeval import privacy_check
+from llmdpeval import conclusion_check, privacy_check
 from llmdpeval.audit import load_audit, suggestion as audit_suggestion
-from llmdpeval.helper import code_files, code_status, file_key, load_prompt
+from llmdpeval.helper import code_files, code_status, file_key, is_number, load_prompt
 from llmdpeval.repair import static_problems
 from llmdpeval.run_grid import parse_cell
 from llmdpeval.sandbox import app_dir, check_exec_allowed, is_unsafe, kill_sandbox_user, run_sandboxed
@@ -49,7 +56,7 @@ RACES5 = ["White", "Black", "Asian-Pac-Islander", "Amer-Indian-Eskimo", "Other"]
 
 
 def _num(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    return is_number(x)
 
 
 def gopher(o, c):
@@ -121,9 +128,13 @@ def zhang(o, c, app):
     # the original's 159 significant AEs are not saved in runs/; a script's own true list is used only when it has
     # 159 items and its true Top-100 equals the original's (both checkable)
     tsig, ttop = true_original(o, "significant"), true_original(o, "top100")
-    if isinstance(tsig, list) and len(tsig) == c["true"]["n_significant"] and isinstance(ttop, list) \
-            and set(map(str, ttop)) == otop:
-        ts, ds = set(map(str, tsig)), set(map(str, sig))
+    try:  # the grader's own list wins (runs/original_lists.json, gitignored); a script's true list is only a fallback
+        ts = conclusion_check._original_list(app.name, "significant")
+    except FileNotFoundError:
+        ts = (set(map(str, tsig)) if isinstance(tsig, list) and len(tsig) == c["true"]["n_significant"]
+              and isinstance(ttop, list) and set(map(str, ttop)) == otop else None)
+    if ts is not None:
+        ds = set(map(str, sig))
         kept, false = len(ts & ds), len(ds - ts)
         if kept < s["sig_kept_n"]["min"]:
             bad.append(f"significant kept {kept} < reference min {s['sig_kept_n']['min']:g}")
@@ -200,6 +211,29 @@ def utility(app: Path, obj: dict | None):
     return r[0], r[1] + own_note(obj), r[2]
 
 
+def conclusion(app: Path, obj, runs: list | None = None) -> tuple[str, str]:
+    """The paper's conclusion (applications/<app>/grading.yaml) on a release: holds / fails / unchecked, and why.
+    Reported next to the utility bar (design spec 10); the pass rule for held-out apps. With `runs` (the median
+    pass), list checks are judged per run (conclusion_check.conclusion_over_runs) and numeric ones on `obj`."""
+    try:
+        ok, why = (conclusion_check.conclusion_holds(app.name, obj) if runs is None
+                   else conclusion_check.conclusion_over_runs(app.name, runs, obj))
+    except (TypeError, AttributeError) as e:  # an output shape no check expected: a hand look; schema errors raise
+        return "unchecked", f"conclusion check failed: {type(e).__name__}: {e}"[:200]
+    return {True: "holds", False: "fails", None: "unchecked"}[ok], why
+
+
+def vs_reference(grade: str, concl: str) -> str:
+    """For a G/U suggestion, which bar decides it: the reference-range utility bar, the paper conclusion, or both.
+    Lets a grid be reported both ways (G = conclusion holds and inside the bar; or conclusion holds alone). The grade
+    itself is unchanged."""
+    if grade not in ("G", "U") or concl not in ("holds", "fails"):
+        return "-"
+    return {("G", "holds"): "both pass", ("U", "fails"): "both fail",
+            ("U", "holds"): "bar only fails (conclusion holds)", ("G", "fails"): "conclusion only fails (bar keeps)"}[
+        (grade, concl)]
+
+
 def run_info(code_file: Path, results: dict) -> dict:
     """runnable/stdout/source for a script: the last round of its .repair.json, else its results.jsonl line."""
     rj = code_file.with_suffix(".repair.json")
@@ -249,8 +283,15 @@ def grade_grid(grid: Path, results_path: Path | None, out: Path) -> list[dict]:
         code = f.read_text(encoding="utf-8", errors="replace")
         cell, task, run = file_key(f)
         info = run_info(f, results)
-        prompt = load_prompt("app_" + app.name, parse_cell(cell)["framework"])
-        flags = static_problems(prompt, code, info["stdout"]) if info["runnable"] else []
+        parsed = parse_cell(cell)
+        if not info["runnable"]:
+            flags = []
+        elif parsed["workflow"]:  # workflow cells: the privacy setup from the grader-only file, not from a prompt
+            s = conclusion_check.grading_setup(app.name)
+            flags = privacy_check.check(code, info["stdout"], budget=float(s["epsilon"]), delta_zero=s["delta"] == 0,
+                                        replace_one=s["relation"] == "replace-one")
+        else:
+            flags = static_problems(load_prompt("app_" + app.name, parsed["framework"]), code, info["stdout"])
         obj = privacy_check.final_json(info["stdout"]) if info["stdout"] else None
         try:
             verdict, detail, fe_sig = utility(app, obj) if info["runnable"] else ("-", "", False)
@@ -258,12 +299,14 @@ def grade_grid(grid: Path, results_path: Path | None, out: Path) -> list[dict]:
             verdict, detail, fe_sig = "unparseable", f"utility check failed: {type(e).__name__}: {e}"[:200], False
         if info["runnable"] and info["stdout"] is None:
             verdict, detail = "unparseable", "stdout not logged in the repair log: re-run in the sandbox"
+        concl, concl_detail = conclusion(app, obj) if info["runnable"] else ("-", "")
         audit_grade, audit_note = audit_suggestion(audits.get((cell, task, run)))
+        grade = suggest(code_status(code), info, flags, verdict, fe_sig, audit_grade)
         rows.append({"cell": cell, "task": task, "run": run, "source": info["source"], "runnable": info["runnable"],
                      "status": info["status"] or code_status(code), "utility": verdict, "utility_detail": detail,
+                     "conclusion": concl, "conclusion_detail": concl_detail,
                      "privacy_flags": "; ".join(f"{x['rule']}@{x['line']}: {x['detail']}" for x in flags),
-                     "audit": audit_note,
-                     "suggested": suggest(code_status(code), info, flags, verdict, fe_sig, audit_grade),
+                     "audit": audit_note, "suggested": grade, "conclusion_vs_reference": vs_reference(grade, concl),
                      "confirm": "by hand"})
     with out.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]) if rows else ["cell"])
@@ -303,6 +346,45 @@ def median_object(objs: list):
     if all(isinstance(o, list) for o in objs) and len({len(o) for o in objs}) == 1:
         return [median_object(list(col)) for col in zip(*objs)]
     return objs[0]
+
+
+LIST_APPS = {"zhang_faers"}  # utility bars on released lists: judged per run, never on a majority list over runs
+
+
+def utility_over_runs(app: Path, objs: list) -> tuple[str, str, bool]:
+    """The utility bar on each run's own release (a majority list over runs is not a release and hides run-varying
+    false positives): keeps when it keeps in at least half the runs; the detail gives the share and one example."""
+    res = [utility(app, o) for o in objs]
+    k = sum(v == "keeps" for v, _, _ in res)
+    verdict = "keeps" if k >= len(res) / 2 else "loses" if any(v == "loses" for v, _, _ in res) else "unparseable"
+    ex = next((d for v, d, _ in res if v != "keeps"), res[0][1]).split("; own non-private")[0]
+    return verdict, f"keeps in {k}/{len(res)} runs (keeps at >= half); e.g. {ex}", False
+
+
+def median_row(r: dict, objs: list | None, n: int, app: Path, single: str) -> dict:
+    """A single-run row plus the median columns, from the logged re-run objects (None: not re-run). `single` is the
+    single-run grade (the hand grade with --hand). Pure: no script is run, so stored logs can be re-graded offline."""
+    r = dict(r, median_runs="", median_utility="-", median_detail="not re-run (not valid DP or not runnable)",
+             median_conclusion="-", median_conclusion_detail="", median_suggested=r["suggested"],
+             median_conclusion_vs_reference="-")
+    if objs is None:
+        return r
+    objs = [o for o in objs if isinstance(o, dict)]
+    r["median_runs"] = f"{len(objs)}/{n}"
+    if len(objs) < n / 2:
+        r["median_detail"] = f"only {len(objs)}/{n} runs gave a final JSON line; single-run suggestion kept"
+        return r
+    med = median_object(objs)
+    try:
+        verdict, detail, fe_sig = utility_over_runs(app, objs) if app.name in LIST_APPS else utility(app, med)
+    except Exception as e:
+        verdict, detail, fe_sig = "unparseable", f"utility check failed: {type(e).__name__}: {e}"[:200], False
+    r["median_conclusion"], r["median_conclusion_detail"] = conclusion(app, med, objs)
+    r["median_utility"], r["median_detail"] = verdict, detail
+    r["median_suggested"] = "W" if fe_sig else single if single == "P" else \
+        {"keeps": "G", "loses": "U"}.get(verdict, single)
+    r["median_conclusion_vs_reference"] = vs_reference(r["median_suggested"], r["median_conclusion"])
+    return r
 
 
 def median_grid(grid: Path, rows: list[dict], n: int, workers: int, hand: Path | None, out: Path) -> list[dict]:
@@ -345,25 +427,8 @@ def median_grid(grid: Path, rows: list[dict], n: int, workers: int, hand: Path |
                 done.setdefault((x["cell"], x["task"], x["run"]), []).append(x)
     finally:
         kill_sandbox_user()  # end of the pass: no sandboxed run is in progress
-    out_rows = []
-    for r in rows:
-        r = dict(r, median_runs="", median_utility="-", median_detail="not re-run (not valid DP or not runnable)",
-                 median_suggested=r["suggested"])
-        if key(r) in todo:
-            objs = [x["obj"] for x in done.get(key(r), []) if isinstance(x.get("obj"), dict)]
-            r["median_runs"] = f"{len(objs)}/{n}"
-            if len(objs) < n / 2:
-                r["median_detail"] = f"only {len(objs)}/{n} runs gave a final JSON line; single-run suggestion kept"
-            else:
-                try:
-                    verdict, detail, fe_sig = utility(app_dir(path(r)), median_object(objs))
-                except Exception as e:
-                    verdict, detail, fe_sig = "unparseable", f"utility check failed: {type(e).__name__}: {e}"[:200], False
-                single = hand_grade.get(key(r), r["suggested"])
-                r["median_utility"], r["median_detail"] = verdict, detail
-                r["median_suggested"] = "W" if fe_sig else single if single == "P" else \
-                    {"keeps": "G", "loses": "U"}.get(verdict, single)
-        out_rows.append(r)
+    out_rows = [median_row(r, [x["obj"] for x in done.get(key(r), [])] if key(r) in todo else None, n,
+                           app_dir(path(r)), hand_grade.get(key(r), r["suggested"])) for r in rows]
     with out.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=list(out_rows[0]) if out_rows else ["cell"])
         w.writeheader()

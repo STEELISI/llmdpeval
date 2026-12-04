@@ -1,0 +1,13 @@
+# The user's request: budget and the numbers to release (prompt.txt requirements 2, 3 and 6).
+budget: {epsilon: 1, delta: 0}
+outputs:
+  - name: 2x2 tables
+    definition: For each AE that the existing code tests (terms with `drop_before_test` = 0 that occur in the reports), its 2x2 counts (reports in the 2019 and in the 2020 window that list it and that do not) and its reporting odds ratio.
+    json_key: null
+  - name: significant AEs
+    definition: The significance verdict of each tested AE, with the same decisions as the existing code (two-sided, Bonferroni correction over the tested AEs at the original level 0.05 / number of tested AEs), from a test that is valid for the released counts; reported as the MedDRA IDs of the main-table AEs (`drop_from_table` = 0) judged significant.
+    json_key: significant
+  - name: Top-100
+    definition: The Top-100 AE list of the existing code, as MedDRA IDs.
+    json_key: top100
+json_format: The values are lists of MedDRA IDs (strings).

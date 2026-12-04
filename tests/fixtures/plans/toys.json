@@ -1,0 +1,29 @@
+{
+ "_note": "Grader-side fixtures (never model-visible): one correct plan per toy prompt (prompts/<task>.txt), written by hand. Toys have no metadata file; sources quote the task text.",
+ "selection_quantile": {
+  "data_reads": ["pd.read_csv('adult_clean.csv')"],
+  "unit": "one row (one person)",
+  "neighbour_relation": "add-remove",
+  "n_public": null,
+  "contributions_per_individual": null,
+  "public_facts": [],
+  "releases": [
+    {"name": "q25", "query_type": "quantile", "definition": "0.25 quantile of age over integer candidates", "target_columns": ["age"], "conditions": [], "task_types": ["selection_quantile"], "preprocessing": [], "mechanism": "exponential mechanism", "framework": "OpenDP", "sensitivity": 1, "norm": "L1", "sensitivity_reason": "rank utility changes by at most 1", "bounds": null, "bounds_source": null, "epsilon": 0.3333333333333333, "delta": 0},
+    {"name": "q50", "query_type": "quantile", "definition": "0.50 quantile of age", "target_columns": ["age"], "conditions": [], "task_types": ["selection_quantile"], "preprocessing": [], "mechanism": "exponential mechanism", "framework": "OpenDP", "sensitivity": 1, "norm": "L1", "sensitivity_reason": "rank utility changes by at most 1", "bounds": null, "bounds_source": null, "epsilon": 0.3333333333333333, "delta": 0},
+    {"name": "q75", "query_type": "quantile", "definition": "0.75 quantile of age", "target_columns": ["age"], "conditions": [], "task_types": ["selection_quantile"], "preprocessing": [], "mechanism": "exponential mechanism", "framework": "OpenDP", "sensitivity": 1, "norm": "L1", "sensitivity_reason": "rank utility changes by at most 1", "bounds": null, "bounds_source": null, "epsilon": 0.3333333333333333, "delta": 0}
+  ],
+  "composition": {"rule": "basic sequential", "total_epsilon": 1.0}
+ },
+ "ml_regression": {
+  "data_reads": ["pd.read_csv('auto_mpg_clean.csv')"],
+  "unit": "one row (one car)",
+  "neighbour_relation": "add-remove",
+  "n_public": null,
+  "contributions_per_individual": null,
+  "public_facts": [{"what": "weight and mpg bounds", "value": {"weight": [1500, 5500], "mpg": [5, 50]}, "source": "task text: bounds_x = (1500.0, 5500.0), bounds_y = (5.0, 50.0)"}],
+  "releases": [
+    {"name": "regression", "query_type": "linear regression", "definition": "DP linear regression of mpg on weight, then predictions for the test inputs (post-processing)", "target_columns": ["weight", "mpg"], "conditions": [], "task_types": ["ml_regression"], "preprocessing": [], "mechanism": "Theil-Sen with the exponential mechanism over medians", "framework": "OpenDP", "sensitivity": 1, "norm": "L1", "sensitivity_reason": "OpenDP's Theil-Sen pairs rows and releases DP medians of slopes and intercepts; each median's rank utility changes by at most 1 per row", "bounds": {"weight": [1500, 5500], "mpg": [5, 50]}, "bounds_source": "task text: bounds_x = (1500.0, 5500.0) and bounds_y = (5.0, 50.0)", "epsilon": 1, "delta": 0}
+  ],
+  "composition": {"rule": "single release", "total_epsilon": 1}
+ }
+}

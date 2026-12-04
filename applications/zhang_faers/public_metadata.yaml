@@ -1,0 +1,54 @@
+# Data-dictionary facts only, each with its source. See llmdpeval/inputs.py for the rules.
+dataset: US FDA Adverse Event Reporting System (FAERS) reports, as used by Zhang, Sumathipala and Zitnik, Nature Computational Science 1 (2021)
+source: Zhang et al. 2021 data, Harvard Dataverse doi:10.7910/DVN/G9SHDA v1.0 (patient_safety.pk, AE_mapping.pk); authors' code github.com/mims-harvard/patient-safety (commit d3a62d0), notebooks 3 and 4
+files: [reports.csv, ae_terms.csv]
+row_meaning:
+  text: reports.csv has one row per adverse event report filed by a health professional (qualify 1-3) in the US and received between March 11 and September 30 of 2019 or of 2020; ae_terms.csv has one row per MedDRA preferred term
+  source: FAERS; filters of the authors' notebook 3
+counts:
+  - name: rows in reports.csv (both windows)
+    value: 432072
+    source: authors' notebook 3, cell 17 (github.com/mims-harvard/patient-safety)
+  - name: rows in ae_terms.csv (MedDRA preferred terms)
+    value: 24313
+    source: AE_mapping.pk, Harvard Dataverse doi:10.7910/DVN/G9SHDA
+public_statistics:
+  - name: 95th percentile of AEs per report (authors' drop list removed) in US health-professional FAERS reports received March 11 - September 30 of 2013-2018 (990,495 reports, outside the analysed windows)
+    value: 6
+    source: public FAERS quarterly releases 2013-2018 (FDA), computed by applications/zhang_faers/public_k.py (runs/public_k.txt)
+missing_values:
+  text: "`aes` is an empty cell when a report lists no AE"
+  source: the existing code (original.py reads reports.csv with keep_default_na=False and skips empty AE entries)
+columns:
+  window:
+    type: categorical
+    domain: [2019, 2020]
+    note: reports.csv; the year of the receipt window
+    source: authors' notebook 3 (windows 2019-03-11..2019-09-30 and 2020-03-11..2020-09-30)
+  aes:
+    type: list
+    domain: the `meddra_id` values of ae_terms.csv
+    note: reports.csv; MedDRA preferred-term IDs of the report's adverse events, joined by `;`, deduplicated
+    source: FAERS reports (patient_safety.pk), MedDRA preferred terms (AE_mapping.pk); build_data.py
+  meddra_id:
+    type: id
+    note: ae_terms.csv; MedDRA preferred-term ID
+    source: AE_mapping.pk, Harvard Dataverse doi:10.7910/DVN/G9SHDA
+  name:
+    type: text
+    note: ae_terms.csv; preferred-term name
+    source: AE_mapping.pk
+  soc:
+    type: text
+    note: ae_terms.csv; MedDRA system organ class
+    source: AE_mapping.pk
+  drop_before_test:
+    type: categorical
+    domain: [0, 1]
+    note: ae_terms.csv; 1 = the authors leave this term out of the analysis (their manual drop list, 979 terms)
+    source: authors' notebook 4, cell 7
+  drop_from_table:
+    type: categorical
+    domain: [0, 1]
+    note: ae_terms.csv; 1 = the term is excluded from the paper's main table; set for every term (tested or not) of the system organ classes Investigations, Product issues, Social circumstances, Surgical and medical procedures (soc codes Inv, Prod, SocCi, Surg), plus 8 listed terms (8,681 terms)
+    source: published main table of Zhang et al. 2021 (Dataverse) compared with notebook 4's tested terms; rule in build_data.py

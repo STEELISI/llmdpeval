@@ -52,6 +52,32 @@ flowchart TD
 The toy grid tasks (`prompts/*.txt`) skip call 1: they already have a `Query type:` line, so retrieval runs one
 query for the whole task.
 
+## The three pipelines
+
+The steps above are the baseline. Three pipelines build on it; [method.md](method.md) section 11 has the details.
+
+1. **Plan and code** (`run_grid --workflow`, cells end in `_wf`). `generate.workflow_prompt` replaces call 2:
+   - `workflow.plan_call`: the baseline prompt, then the skills `find-data-and-releases` and `dp-plan`, asks for a
+     JSON DP plan;
+   - `plan_check.check_plan` checks it; one re-plan with its messages;
+   - `workflow.generate_prompt`: the baseline prompt, the skill `write-dp-code`, the rules and the plan;
+   - the plan log is saved as `<task>_plan_<run>.json` next to the code.
+2. **Baseline + repair tools** (`repair --rounds 2 --api-lookup --lint`). `repair.repair_loop` with:
+   - `api_lookup` (exact pinned signatures) and `static_dp.api_lint` (every API slip) in crash feedback;
+   - the `privacy_check` rules as static feedback;
+   - `repair.guard`: a round that changes a privacy literal or drops a DP call the feedback does not name is
+     rejected;
+   - in `_wf` cells, the plan's relation and `plan_check.code_vs_plan`.
+3. **Baseline + skill agent + repair** (`python -m llmdpeval.skill_agent SRC OUT`, then `run_grid --evaluate` and
+   pipeline 2's repair). `skill_agent` reviews each script in a JSON tool loop:
+   - skills in `skills/agent/`;
+   - tools: `check_privacy`, `lint`, `api_lookup`, `sensitivity`, `choose_c`, `test_run`;
+   - the reviewed code is kept only when it parses, passes `repair.guard` and has no more findings than the first
+     version.
+
+Grading is the same for all three: `run_grid --evaluate`, `app_grade` (with `conclusion_check`), the hand grade, and
+`blind` for a blinded export.
+
 ## Modules
 
 | Module | Role |
@@ -61,11 +87,19 @@ query for the whole task.
 | `prompts.py` | templates, task types, the analysis call, skeletons, the final RAG prompt |
 | `rag.py` | command line for `build`, `eval`, `theory-eval`, `app-eval`, `analyze-apps` |
 | `rag_eval.py` | the offline retrieval metrics behind those commands |
-| `generate.py` | one generation (calls 1 and 2, optional repair) |
+| `generate.py` | one generation (calls 1 and 2, or the workflow, optional repair) |
 | `run_grid.py` | the grid: freezes the pipeline, runs generations, runs the evaluation |
+| `inputs.py` | the workflow's input contract (`AppInputs`: original code, public metadata, budget, outputs) |
+| `workflow.py` | the plan-and-code workflow: templates, skills text, plan call, generate prompt |
+| `plan_check.py` | deterministic checks of a DP plan, and of code against its plan (`code_vs_plan`) |
+| `dp_tools.py` | textbook sensitivities, public domains, objective-perturbation slack, `choose_c` |
+| `static_dp.py` | static epsilon sum and API lint against `corpus/api_index` |
+| `skill_agent.py` | the skill agent: review and fix a grid's scripts before repair |
 | `sandbox.py` | how every script is run |
-| `repair.py` | the repair loop |
+| `repair.py` | the repair loop and the repair guard |
 | `privacy_check.py` | static privacy rules |
 | `app_grade.py`, `grade.py` | grading helpers; grades are given by hand |
+| `conclusion_check.py` | grader-only check that a DP release keeps the paper's conclusion (`grading.yaml`) |
+| `blind.py` | blinded export for hand grading, and the merge back |
 | `check_corpus.py` | corpus checks (format, API names, leak words, skeleton tests) |
 | `verify_env.py` | compares the installed packages with the lock |

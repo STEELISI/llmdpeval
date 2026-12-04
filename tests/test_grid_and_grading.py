@@ -251,6 +251,73 @@ def test_pipeline_freeze():
         assert json.loads((grid / "pipeline_frozen.json").read_text()) == frozen  # never overwritten
 
 
+def _grid_opts(**kw):
+    from argparse import Namespace
+    from llmdpeval.helper import LOCK_FILE
+    base = dict(models=["gemini-3.5-flash-lite"], conditions=["OpenDP-rag-k3"], runs=4, template="guided",
+                theory=True, code=True, holdout=False, think="on", repair=0, reask=False, hard_cap=1800,
+                lock=LOCK_FILE, workflow=False)
+    return Namespace(**{**base, **kw})
+
+
+def test_wf_cell_name_and_freeze(monkeypatch, tmp_path):
+    """A workflow grid's cells end in _wf; a frozen grid refuses a changed workflow flag or skills text."""
+    import pytest
+    from llmdpeval import workflow
+    cell = run_grid.cell_dir(Path("g"), "gemini-3.5-flash-lite", "OpenDP", 3, _grid_opts(workflow=True))
+    assert cell.name == "gemini-3.5-flash-lite_ragk3_OpenDP_th_code_thinkon_wf"
+    assert run_grid.parse_cell(cell.name)["workflow"] is True
+    run_grid.freeze_pipeline(tmp_path, _grid_opts(), "abc")
+    with pytest.raises(SystemExit, match="workflow: frozen False, now True"):
+        run_grid.freeze_pipeline(tmp_path, _grid_opts(workflow=True), "abc")
+    (tmp_path / "wf").mkdir()
+    run_grid.freeze_pipeline(tmp_path / "wf", _grid_opts(workflow=True), "abc")
+    monkeypatch.setattr(workflow, "skills_hash", lambda: "changed")
+    with pytest.raises(SystemExit, match="skills: frozen"):
+        run_grid.freeze_pipeline(tmp_path / "wf", _grid_opts(workflow=True), "abc")
+
+
+def test_generate_workflow_run_saves_plan_and_banner(monkeypatch, tmp_path):  # ruling 3 and 4
+    """generate.py --workflow with a fake LLM: plan json next to the code, the Filled prompt banner for repair."""
+    from llama_index.core import Settings
+    from llmdpeval import generate, repair
+    plan = json.loads((Path(__file__).parent / "fixtures" / "plans" / "app_kulynych_adult.json").read_text())
+    bad = json.loads(json.dumps(plan))
+    bad["releases"][0]["epsilon"] = 5  # over budget in both attempts: proceeds with open issues
+
+    class FakeLLM:
+        def __init__(self):
+            self.prompts = []
+            self.answers = ["```json\n" + json.dumps(bad) + "\n```"] * 2 + ["```python\nprint('dp')\n```"]
+
+        def complete(self, prompt):
+            self.prompts.append(prompt)
+            from types import SimpleNamespace as NS
+            return NS(text=self.answers.pop(0), raw=None)
+    llm = FakeLLM()
+    monkeypatch.setattr(generate, "configure_models", lambda **kw: None)
+    monkeypatch.setattr(Settings, "_llm", llm)
+    monkeypatch.setattr(sys, "argv", ["generate", "--llm", "gemini-3.5-flash-lite", "--task", "app_kulynych_adult",
+                                      "--framework", "OpenDP", "--workflow", "--run-index", "2",
+                                      "--output-dir", str(tmp_path)])
+    out = io.StringIO()
+    with redirect_stdout(out):
+        generate.main()
+    code = tmp_path / "app-kulynych-adult_code_2.py"
+    assert code.read_text() == "print('dp')\n" and len(llm.prompts) == 3
+    saved = json.loads((tmp_path / "app-kulynych-adult_plan_2.json").read_text(encoding="utf-8"))
+    assert len(saved["attempts"]) == 2 and saved["final_plan"] == bad and saved["passed"] is False
+    assert saved["final_messages"] and saved["attempts"][0]["rules"] and saved["attempts"][0]["raw"]
+    assert all(m in llm.prompts[2] for m in saved["final_messages"])  # open issues go to call 2
+    (tmp_path / "app-kulynych-adult_gen_2.log").write_text(out.getvalue(), encoding="utf-8")
+    assert repair.logged_prompt(code) == llm.prompts[2]  # the last banner is the generate prompt
+    # redesign 12-02: the expert prompt (the baseline arm's, k = 0) heads call 1 and call 2 verbatim
+    from llmdpeval.helper import load_prompt
+    from llmdpeval.workflow import SEP
+    base = load_prompt("app_kulynych_adult", "OpenDP")
+    assert all(p.startswith(base + SEP) for p in llm.prompts)
+
+
 if __name__ == "__main__":
     tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     for name, f in tests:

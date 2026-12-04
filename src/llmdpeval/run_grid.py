@@ -37,10 +37,12 @@ SELECTION_KEYS = ("models", "conditions", "runs")
 
 def cell_dir(grid_dir: Path, model: str, framework: str, k: int, o: argparse.Namespace) -> Path:
     """<model>_<rag part>_<framework><flags>, e.g. gemma4-latest_ragk3_OpenDP_th_code_thinkoff.
-    Prompt flags only mark RAG cells (they change nothing without retrieval); repair and think mark every cell."""
+    Prompt flags only mark RAG cells (they change nothing without retrieval); repair, think and workflow (_wf, last)
+    mark every cell."""
     rag_part = "" if not k else f"rag{'plain' if o.template == 'plain' else ''}k{k}"
     suffix = (("_th" if o.theory else "") + (("_codeHO" if o.holdout else "_code") if o.code else "")) if k else ""
     suffix += (f"_fix{o.repair}" if o.repair else "") + (f"_think{o.think}" if o.think else "")
+    suffix += "_wf" if getattr(o, "workflow", False) else ""  # older Namespaces (repair, tests) have no workflow
     return grid_dir / ("_".join([safe_path_part(model), rag_part, framework]) + suffix)
 
 
@@ -55,6 +57,7 @@ def parse_cell(name: str) -> dict:
             "theory": "th" in flags, "code": any(f.startswith("code") for f in flags), "holdout": "codeHO" in flags,
             "repair": next((int(f[3:]) for f in flags if f.startswith("fix")), 0),
             "think": next((f.removeprefix("think") for f in flags if f in ("thinkon", "thinkoff")), None),
+            "workflow": "wf" in flags,
             "condition": framework + (f"-rag{'plain' if plain else ''}-k{k}" if k else "")
                          + "".join(f"_{f}" for f in flags)}
 
@@ -90,6 +93,8 @@ def generate(grid_dir: Path, model: str, framework: str, k: int, task: str, run:
         command += ["--think", o.think]
     if o.reask:
         command += ["--reask"]
+    if getattr(o, "workflow", False):
+        command += ["--workflow"]
     log_file = out_dir / f"{safe_path_part(task)}_gen_{run}.log"
     with log_file.open("w", encoding="utf-8") as log:
         # RAG prompts contain non-cp1252 characters; Windows would crash printing them to the log.
@@ -131,19 +136,25 @@ def freeze_pipeline(grid_dir: Path, o: argparse.Namespace, commit: str) -> None:
     from llmdpeval.retrieval import corpus_hash, skeleton_hash
     config = {**PIPELINE_CONFIG, "models": o.models, "conditions": o.conditions, "runs": o.runs,
               "template": o.template, "theory": o.theory, "code": o.code, "holdout": o.holdout,
-              "think": o.think or "", "repair": o.repair, "reask": o.reask, "hard_cap": o.hard_cap}
+              "think": o.think or "", "repair": o.repair, "reask": o.reask, "hard_cap": o.hard_cap,
+              "workflow": bool(getattr(o, "workflow", False))}
     frozen = {"config": config, "corpus": corpus_hash(), "theory": corpus_hash("theory"), "skeletons": skeleton_hash(),
               "lock": f"{o.lock.name} {file_hash(o.lock)}", "commit": commit}
+    if config["workflow"]:  # the prompts are the skills and templates
+        from llmdpeval.workflow import skills_hash, templates_hash
+        frozen |= {"skills": skills_hash(), "templates": templates_hash()}
     path = grid_dir / "pipeline_frozen.json"
     if not path.exists():
         path.write_text(json.dumps(frozen, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         return
     old = json.loads(path.read_text(encoding="utf-8"))
-    diff = [f"  {k}: frozen {old['config'].get(k)!r}, now {config.get(k)!r}"
+    legacy = {"workflow": False}  # keys added after older grids were frozen, with the value those grids had
+    diff = [f"  {k}: frozen {old['config'].get(k, legacy.get(k))!r}, now {config.get(k)!r}"
             for k in sorted(set(old["config"]) | set(config))
-            if k not in SELECTION_KEYS and old["config"].get(k) != config.get(k)]
-    diff += [f"  {k}: frozen {old.get(k)}, now {frozen[k]}" for k in ("corpus", "theory", "skeletons", "lock")
-             if old.get(k) != frozen[k] and (k != "skeletons" or k in old)]  # older frozen files lack a skeleton hash
+            if k not in SELECTION_KEYS and old["config"].get(k, legacy.get(k)) != config.get(k)]
+    diff += [f"  {k}: frozen {old.get(k)}, now {frozen.get(k)}"
+             for k in ("corpus", "theory", "skeletons", "lock", "skills", "templates")
+             if old.get(k) != frozen.get(k) and (k in old or k in ("corpus", "theory", "lock"))]  # older files lack some
     if diff:
         sys.exit(f"{path} does not match this run:\n" + "\n".join(diff)
                  + "\nThis grid was frozen with other settings. Use a new --grid-dir, or restore the frozen settings.")
@@ -208,6 +219,8 @@ def main() -> None:
                    help="explicit think flag via the Ollama-native endpoint")
     p.add_argument("--reask", action=flag, default=PIPELINE_CONFIG["reask"],
                    help="re-ask once when an answer has no code")
+    p.add_argument("--workflow", action=flag, default=PIPELINE_CONFIG["workflow"],
+                   help="the DP workflow (call 1 plan + plan check, then call 2 generate); cells get _wf")
     p.add_argument("--hard-cap", type=int, default=PIPELINE_CONFIG["hard_cap"],
                    help="wall-clock cap per generation in s (paper apps make two calls: analysis + code)")
     p.add_argument("--evaluate", action="store_true", help="only run the generated code")

@@ -3,6 +3,7 @@ code extraction from model answers."""
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -462,6 +463,11 @@ def keep_awake() -> None:
     if os.name == "nt":
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
+
+
+def is_number(x) -> bool:
+    """A finite int or float result (not a bool, NaN or inf): the graders' test for a usable released number."""
+    return not isinstance(x, bool) and (isinstance(x, int) or isinstance(x, float) and math.isfinite(x))
 
 
 if __name__ == "__main__":  # self-check of the pure helpers

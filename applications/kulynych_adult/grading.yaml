@@ -1,0 +1,21 @@
+# Grader only (design spec 5 and 11): never read by inputs.py, skills/ or the workflow. Read by
+# llmdpeval.conclusion_check and app_grade. Written 2026-11-24, before any workflow run, from spec.md and the paper
+# as spec.md cites it (Kulynych et al., PoPETs 2022, Table 2, adult); not from LLM outputs or tuned to the
+# reference's runs.
+relation: replace-one      # spec.md "Privacy setup" line 56
+epsilon: 1                 # line 59
+delta: 0                   # line 59
+# spec.md "Utility target" lines 85-89 (original: All 0.8399, White 0.8320, Black 0.9085); authors' 200-rep means
+# (lines 42-44): All 0.840, White 0.832, Black 0.906.
+# Conclusion approved 2026-11-24 by owner (fix round 1: untested quoted levels removed, finding I3).
+conclusion: >-
+  The model's test accuracy is about 0.84 overall and differs by race group: it is higher for Black people than
+  for White people.
+# Tolerances (2026-11-24): Black accuracy above White accuracy (strict; the gap is 0.077 in the original, the
+# comparison between the two largest groups). Overall accuracy within 0.05 of the original 0.8399 (absolute, as for
+# gopher_sqf). Not part of the conclusion: the order of the three small groups (Asian-Pac-Islander is 0.008 below
+# White in the original; Amer-Indian-Eskimo and Other have 162-229 test rows) and the race counts (descriptive;
+# app_grade's bar checks them).
+checks:
+  - {json_key: accuracy, path: Black, kind: rank, value: White, tolerance: 0}
+  - {json_key: accuracy, path: All, kind: within, value: 0.8399, tolerance: 0.05}

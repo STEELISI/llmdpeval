@@ -1,0 +1,29 @@
+# The user's request: budget and the numbers to release (prompt.txt requirements 2, 3 and 6).
+budget: {epsilon: 1, delta: 0}
+outputs:
+  - name: models
+    definition: All coefficients of the three models of the existing code (model 1 bivariate; model 2 with demographic controls and state fixed effects; model 3 with year fixed effects added), with standard errors and p-values that are valid for the released coefficients, and the R-squared of each model.
+    json_key: null
+  - name: union coefficient
+    definition: The coefficient of `union_member` in each of the three models.
+    json_key: union_coef
+  - name: union coefficient standard error
+    definition: A standard error that is valid for the released `union_member` coefficient, in each model.
+    json_key: union_se
+    dp_only: true
+  - name: union coefficient p-value
+    definition: A p-value that is valid for the released `union_member` coefficient, in each model.
+    json_key: union_p
+    dp_only: true
+  - name: group means
+    definition: The mean racial resentment of union members (`union_member` = 1) and of non-members, over the rows of model 1, and their difference (union minus non-union).
+    json_key: group_means
+  - name: difference standard error
+    definition: A standard error that is valid for the released difference of the two group means.
+    json_key: diff_se
+    dp_only: true
+  - name: difference p-value
+    definition: A p-value that is valid for the released difference of the two group means.
+    json_key: diff_p
+    dp_only: true
+json_format: The union values are objects keyed by `model1`, `model2` and `model3` (the coefficient of `union_member`, its standard error and its p-value); the group-mean values are objects with the keys `union`, `nonunion` and `diff`.

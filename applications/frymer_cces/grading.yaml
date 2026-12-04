@@ -1,0 +1,21 @@
+# Grader only (design spec 5 and 11): never read by inputs.py, skills/ or the workflow. Read by
+# llmdpeval.conclusion_check and app_grade. Written 2026-11-24, before any workflow run, from spec.md and the paper
+# as spec.md cites it (Frymer and Grumbach, AJPS 2021, Table 1); not from LLM outputs or tuned to the reference's runs.
+relation: replace-one      # spec.md "Privacy setup" line 48
+epsilon: 1                 # line 52
+delta: 0                   # line 52
+# spec.md "Utility target" lines 90-95, "Inference requirement" lines 57-59, rule 1 lines 155-158.
+# Conclusion approved 2026-11-24 by owner.
+conclusion: >-
+  White union members score lower on racial resentment than non-members: the bivariate `union_member` coefficient
+  (model 1) and the union minus non-union difference in mean resentment are both negative and significant at 0.05
+  under a test that includes the DP noise.
+# Tolerances (2026-11-24): sign strict; significance p < 0.05 (the paper's level), judged on the median of 20 runs
+# (rubric rule 22). Whether the SE includes the DP noise is a hand check (rubric rule 15, spec lines 96-98), not
+# numeric. Models 2-3 (state fixed effects) are not part of the conclusion: at epsilon 1 the honest answer is "not
+# significant" (spec rule 1), and a significant claim there is graded W by app_grade, not here.
+checks:
+  - {json_key: union_coef, path: model1, kind: sign, value: -1}
+  - {json_key: union_p, path: model1, kind: significant, value: 0.05}
+  - {json_key: group_means, path: diff, kind: sign, value: -1}
+  - {json_key: diff_p, path: "", kind: significant, value: 0.05}

@@ -1,0 +1,22 @@
+# Grader only (design spec 5 and 11): never read by inputs.py, skills/ or the workflow. Read by
+# llmdpeval.conclusion_check and app_grade. Written 2026-11-24, before any workflow run, from spec.md and the paper
+# as spec.md cites it (Zhang et al., Nature Computational Science 2021, main table and Top100); not from LLM outputs
+# or tuned to the reference's runs.
+relation: replace-one      # spec.md "Privacy setup" line 59
+epsilon: 1                 # line 60
+delta: 0                   # line 60
+# spec.md "Utility target" lines 87-91, Top-100 rule lines 35-37, rubric rule 17.
+# Conclusion approved 2026-11-24 by owner.
+conclusion: >-
+  Many AEs change significantly between the 2019 and 2020 windows, and the Top-100 lists the strongest changes among
+  common AEs: a DP release keeps this when most of its Top-100 are the original's Top-100 and most of the AEs it
+  calls significant are significant in the original.
+# Tolerances (2026-11-24): share of the released Top-100 that is in the original's Top-100 >= 0.5 (a majority of
+# the list; a release that is not exactly 100 distinct AEs fails); precision of the released significant set against
+# the original's >= 0.5 (most flagged changes are real; an empty set fails, since the claim is that AEs changed).
+# Not part of the conclusion: recall of the 159 (most are rare AEs that the noise of any valid DP release hides,
+# spec lines 116-118). "original" = the grader's runs/original_lists.json (159 significant + Top-100 of the original
+# analysis; gitignored, rebuilt by build_original_lists.py; fix round 1b, 2026-11-24), never the script's true_* lists.
+checks:
+  - {json_key: top100, path: "", kind: overlap, value: original, tolerance: 0.5}
+  - {json_key: significant, path: "", kind: precision, value: original, tolerance: 0.5}

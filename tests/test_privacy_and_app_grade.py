@@ -8,6 +8,8 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from llmdpeval import app_grade, privacy_check, repair, sandbox
 from llmdpeval.helper import APP_DIR, NO_CODE, TRUNCATED, code_status, load_prompt, response_to_code
 
@@ -261,8 +263,10 @@ def test_utility_frymer_zhang_imai():
     assert app_grade.frymer(fe, f)[0::2] == ("loses", True)
     z = ceiling("zhang_faers")
     otop = privacy_check.final_json((APP_DIR / "zhang_faers" / "runs" / "original_run.txt").read_text())["top100"]
-    assert app_grade.zhang({"dp_significant": [], "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")[0] == "keeps"
-    assert app_grade.zhang({"dp_significant": [], "dp_top100": otop[:40]}, z, APP_DIR / "zhang_faers")[0] == "loses"
+    lists = APP_DIR / "zhang_faers" / "runs" / "original_lists.json"  # the grader's list, when on disk, also gates
+    osig = [str(x) for x in json.loads(lists.read_text())["significant"]][:36] if lists.is_file() else []
+    assert app_grade.zhang({"dp_significant": osig, "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")[0] == "keeps"
+    assert app_grade.zhang({"dp_significant": osig, "dp_top100": otop[:40]}, z, APP_DIR / "zhang_faers")[0] == "loses"
     im = ceiling("imai_fl")
     t1, t2 = {}, {}
     for key, v in im["table1"].items():
@@ -274,6 +278,11 @@ def test_utility_frymer_zhang_imai():
     assert app_grade.imai({"dp_table1": t1, "dp_table2": t2}, im)[0] == "keeps"
     t2["district_black"]["bayes_rmse"] = 1.0
     assert app_grade.imai({"dp_table1": t1, "dp_table2": t2}, im)[0] == "loses"
+    nan = float("nan")  # an all-NaN release must not keep (NaN comparisons are all False)
+    t1n = {p: {k: nan for k in v} for p, v in t1.items()}
+    t2n = {r: {k: nan for k in v} for r, v in t2.items()}
+    assert app_grade.imai({"dp_table1": t1n, "dp_table2": t2n}, im)[0] != "keeps"
+    assert not app_grade._num(float("inf")) and app_grade._num(10 ** 400) and not app_grade._num(True)
 
 
 def test_app_grade_grid_and_agreement():
@@ -342,14 +351,34 @@ def test_true_keys_in_grading_and_output_flags():
     assert app_grade.true_original({"true_top100": [2]}, "top100") == [2]  # a plain true_* key
     z = ceiling("zhang_faers")
     sig = [str(i) for i in range(159)]
+    import pytest
+    mp = pytest.MonkeyPatch()  # the fallback path: no grader list on disk (fresh clone)
+    mp.setattr(app_grade.conclusion_check, "_original_list",
+               lambda app, key: (_ for _ in ()).throw(FileNotFoundError(key)))
     r = app_grade.zhang({"dp_significant": sig[:40], "dp_top100": otop[:65], "true_original_significant": sig,
                          "true_original_top100": otop}, z, APP_DIR / "zhang_faers")
     assert "significant kept 40/159" in r[1], r
+    mp.undo()
     v, detail, _ = app_grade.utility(APP_DIR / "gopher_sqf", {"dp_accuracy": 0.6829, "dp_spd": -0.0798,
                                                                "true_own_spd": -0.015, "true_own_accuracy": 0.67})
     assert v == "keeps" and "own non-private" in detail and "-0.015" in detail
     out = '{"true_original_spd": -0.075, "true_own_spd": -0.02, "dp_spd": -0.02, "epsilon_total": 1.0}\n'
     assert {f["rule"] for f in privacy_check.check("print(1)\n", out)} == {"dp_equals_true"}
+
+
+def test_zhang_significant_set_uses_the_graders_original_list():  # hand check 12-02: the set was skipped
+    lists = APP_DIR / "zhang_faers" / "runs" / "original_lists.json"
+    if not lists.is_file():
+        import pytest
+        pytest.skip("original_lists.json absent (gitignored)")
+    ol = json.loads(lists.read_text(encoding="utf-8"))
+    z = ceiling("zhang_faers")
+    osig, otop = [str(x) for x in ol["significant"]], [str(x) for x in ol["top100"]]
+    lo = int(z["summary"]["sig_kept_n"]["min"])
+    few = app_grade.zhang({"dp_significant": osig[:lo - 3], "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")
+    assert few[0] == "loses" and f"significant kept {lo - 3}/159" in few[1], few
+    ok = app_grade.zhang({"dp_significant": osig[:lo + 4], "dp_top100": otop[:65]}, z, APP_DIR / "zhang_faers")
+    assert ok[0] == "keeps", ok
 
 
 def test_fifth_sphere_model():
@@ -358,6 +387,56 @@ def test_fifth_sphere_model():
     assert LLM_MODELS["qwen3.6:35b"] == "sphere" and len(SPHERE_MODELS) == 5
     assert run_grid.parse_cell("qwen3.6-35b_ragk3_OpenDP_th_code_thinkon")["model"] == "qwen3.6:35b"
     assert run_grid.parse_cell("qwen3.6-27b_ragk3_OpenDP_th_code_thinkon")["model"] == "qwen3.6:27b"
+
+
+# ---- the three new rules, and the 2026-11-23 precision fixes: one firing and one quiet case each ---------------
+SPD = '''
+import numpy as np, json
+from diffprivlib.mechanisms import Laplace
+def spd(p, race):
+    return float(p[race == 0].mean() - p[race == 1].mean())
+p = np.load("p.npy"); race = np.load("r.npy")
+mech = Laplace(epsilon=0.2, sensitivity=SENS)
+print(json.dumps({"dp_spd": mech.randomise(spd(p, race))}))
+'''
+VEC = '''
+import numpy as np, pandas as pd
+from diffprivlib.mechanisms import Laplace
+df = pd.read_csv("x.csv")
+g = df.groupby(["d", "p"])
+parts = g[["v", "a", "b"]].sum()
+n = g.size().to_numpy(float)
+vec = np.column_stack([n[:, None], parts.to_numpy()]).flatten()
+mech = Laplace(epsilon=0.5, sensitivity=SENS)
+noisy = [mech.randomise(vec[i]) for i in range(len(vec))]
+'''
+RAW = '''
+import numpy as np, json
+v = np.load("v.npy")
+s = v.sum() + np.random.laplace(0, 2.0)
+out = {"dp_mean": s / 1000, "dp_se": float(np.sqrt(VAR / 1000))}
+print(json.dumps(out))
+'''
+HIST = "from diffprivlib import tools\n"
+DPLR = "from diffprivlib.models import LogisticRegression as DPLR\n"
+VECTOR_METRIC = ("import opendp.prelude as dp\nmeas = dp.m.make_laplace(dp.atom_domain(T=float), "
+                 "dp.absolute_distance(T=float), 20.0)\n" + "x = 1\n" * 8 + "eps = meas.map(1.0)\n")
+
+
+@pytest.mark.parametrize("rule, bad, good", [
+    ("raw_release", RAW.replace("VAR", "v.var(ddof=1)"), RAW.replace("VAR", "100.0")),  # an SE from the raw rows
+    ("private_denominator", SPD.replace("SENS", "2.0 / len(p)"), SPD.replace("SENS", "2.0")),
+    ("vector_per_entry", VEC.replace("SENS", "2.0"), VEC.replace("SENS", "8.0")),  # size + 3 sums: L1 4, 8 here
+    ("add_remove_calibration", "total = max(eps_white, eps_black)\n", "e = max(epsilon_share, 1e-12)\n"),
+    ("add_remove_calibration", HIST + "a, _ = tools.histogram(c, epsilon=EPS / 1.5, bins=K)\n",
+     HIST + "K = 6\nsens = 2 * K\nh_eps = eps / sens\nc, _ = tools.histogram(codes, epsilon=h_eps, bins=M)\n"),
+    ("add_remove_calibration", "eps = meas.map(1)\n", VECTOR_METRIC),  # d_in of an absolute metric: a sensitivity
+    ("missing_bounds", DPLR + "m = DPLR(epsilon=0.5, bounds=(0, 1), random_state=SEED)\n",
+     DPLR + "try:\n    clf = DPLR(epsilon=e, data_norm=q, max_iter=500)\nexcept TypeError:\n"
+     "    clf = DPLR(e, q, max_iter=500)\n"),
+])
+def test_rule_fires_and_stays_quiet(rule, bad, good):
+    assert rule in rules(bad, replace_one=True) and rule not in rules(good, replace_one=True)
 
 
 if __name__ == "__main__":

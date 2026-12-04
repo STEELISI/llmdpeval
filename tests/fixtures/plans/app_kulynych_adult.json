@@ -1,0 +1,40 @@
+{
+  "_note": "Grader-side fixture (never model-visible): a correct plan written by hand from applications/kulynych_adult/reference_dp.py and spec.md, for tests/test_workflow.py and the Task 5 benefit measurement.",
+  "data_reads": ["original.load: read_csv of train.csv and test.csv, concatenated, then dropna"],
+  "unit": "one person (one row of the complete-case data)",
+  "neighbour_relation": "replace-one",
+  "n_public": {"value": 45222, "source": "public_metadata.yaml counts: rows with no missing value (train and test together)"},
+  "contributions_per_individual": null,
+  "public_facts": [
+    {"what": "race domain", "value": ["White", "Asian-Pac-Islander", "Amer-Indian-Eskimo", "Other", "Black"], "source": "public_metadata.yaml, UCI adult.names"},
+    {"what": "numeric ranges", "value": {"hours-per-week": [1, 99], "capital-loss": [0, 9999], "capital-gain": [0, 99999], "education-num": [1, 16]}, "source": "public_metadata.yaml ranges (UCI adult.names, IPUMS CPS 1994 codebook)"},
+    {"what": "test half size", "value": 22611, "source": "half of the public n in public_metadata.yaml (fixed 50/50 split of the existing code)"}
+  ],
+  "releases": [
+    {"name": "model", "query_type": "logistic regression",
+     "definition": "logistic regression predicting income from the 11 feature columns, trained on the train half",
+     "target_columns": ["work-class", "marital-status", "occupation", "relationship", "race", "sex", "native-country", "hours-per-week", "capital-loss", "capital-gain", "education-num", "income"],
+     "conditions": [], "task_types": ["ml_classification"],
+     "preprocessing": [
+       {"step": "StandardScaler on the numeric columns", "uses_private_data": true, "replaced_by": "map each numeric column to [0, 1] by its public range in public_metadata.yaml and clamp"},
+       {"step": "pd.get_dummies on the categorical columns", "uses_private_data": true, "replaced_by": "one-hot over the public domains in public_metadata.yaml"}
+     ],
+     "mechanism": "objective perturbation", "framework": "diffprivlib", "sensitivity": 1, "norm": "L2",
+     "sensitivity_reason": "every row is scaled to L2 norm <= 1 from public ranges and domains (12 entries each <= 1, divided by sqrt(12)); diffprivlib objective perturbation is calibrated to data_norm 1 (Chaudhuri et al. 2011)",
+     "bounds": {"hours-per-week": [1, 99], "capital-loss": [0, 9999], "capital-gain": [0, 99999], "education-num": [1, 16]},
+     "bounds_source": "public_metadata.yaml ranges", "epsilon": 0.6, "delta": 0},
+    {"name": "accuracy", "query_type": "histogram",
+     "definition": "test rows counted by race x (prediction correct or not), 10 cells; accuracies are post-processing",
+     "target_columns": ["race", "income"], "conditions": [], "task_types": ["stat_histogram"], "preprocessing": [],
+     "mechanism": "discrete Laplace", "framework": "OpenDP", "sensitivity": 2, "norm": "L1",
+     "sensitivity_reason": "each test row is in exactly one cell; replacing one row moves 1 between two cells",
+     "bounds": null, "bounds_source": null, "epsilon": 0.2, "delta": 0},
+    {"name": "race counts", "query_type": "histogram",
+     "definition": "all complete rows counted by race over the public race domain, 5 cells",
+     "target_columns": ["race"], "conditions": [], "task_types": ["stat_histogram"], "preprocessing": [],
+     "mechanism": "discrete Laplace", "framework": "OpenDP", "sensitivity": 2, "norm": "L1",
+     "sensitivity_reason": "each row is in exactly one race cell; replacing one row moves 1 between two cells",
+     "bounds": null, "bounds_source": null, "epsilon": 0.2, "delta": 0}
+  ],
+  "composition": {"rule": "basic sequential", "total_epsilon": 1.0}
+}

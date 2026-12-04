@@ -1,0 +1,13 @@
+# The user's request: budget and the numbers to release (prompt.txt requirements 2, 3 and 6).
+budget: {epsilon: 1, delta: 0}
+outputs:
+  - name: model
+    definition: The trained logistic regression that predicts `income` (its weights), trained, as in the existing code, on a random half of the 45,222 complete rows.
+    json_key: null
+  - name: accuracy
+    definition: Test accuracy of the trained model on the other half (the test half), as the share of test rows whose predicted income class equals the true one, overall and among the test rows of each race group.
+    json_key: accuracy
+  - name: race counts
+    definition: The number of people in each race group, over all 45,222 complete rows (not the test half).
+    json_key: race_counts
+json_format: The accuracy values are objects keyed by `All`, `White`, `Black`, `Asian-Pac-Islander`, `Amer-Indian-Eskimo` and `Other`; the count values are objects keyed by the five race names.

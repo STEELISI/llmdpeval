@@ -1,0 +1,35 @@
+{
+  "_note": "Grader-side fixture (never model-visible): a correct plan written by hand from applications/frymer_cces/reference_dp.py and spec.md.",
+  "data_reads": ["original.load: read_csv of cces_white.csv; each model drops rows with a missing value in its variables"],
+  "unit": "one respondent (one row)",
+  "neighbour_relation": "replace-one",
+  "n_public": {"value": 71431, "source": "public_metadata.yaml counts: complete rows used by model 1 (Frymer and Grumbach 2021, Table 1 (N))"},
+  "contributions_per_individual": null,
+  "public_facts": [
+    {"what": "rows of models 2 and 3", "value": 61463, "source": "public_metadata.yaml counts (Frymer and Grumbach 2021, Table 1 (N))"},
+    {"what": "racial resentment levels", "value": "0, 0.125, ..., 1", "source": "public_metadata.yaml note on racial_resentment (replication Codebook.pdf)"},
+    {"what": "age bounds", "value": [18, 100], "source": "public_metadata.yaml gives no range for age; assumed public bounds 18..100 (adult survey respondents), values clamped"}
+  ],
+  "releases": [
+    {"name": "histogram of model 1 rows", "query_type": "histogram",
+     "definition": "model-1 rows counted by union status (current, past, never) x the 9 racial resentment levels, 27 cells; model 1, the group means, their SEs and p-values are post-processing",
+     "target_columns": ["racial_resentment", "union_member", "past_union_member"], "conditions": [],
+     "task_types": ["stat_histogram"], "preprocessing": [],
+     "mechanism": "discrete Laplace", "framework": "OpenDP", "sensitivity": 2, "norm": "L1",
+     "sensitivity_reason": "each row is in one cell; replacing one row moves 1 between two cells",
+     "bounds": null, "bounds_source": null, "epsilon": 0.2, "delta": 0,
+     "outputs": ["models", "union coefficient", "union coefficient standard error", "union coefficient p-value", "group means", "difference standard error", "difference p-value"]},
+    {"name": "moments of models 2 and 3", "query_type": "histogram",
+     "definition": "noisy sufficient statistics of models 2 and 3: column sums, cross-products and squares of the regressors scaled to [0, 1] by public bounds, and of y",
+     "target_columns": ["racial_resentment", "union_member", "past_union_member", "gender", "famincome", "age", "educ", "state_pre", "year"],
+     "conditions": [], "task_types": ["ml_regression"],
+     "preprocessing": [{"step": "scale famincome, age and educ to [0, 1]", "uses_private_data": false, "replaced_by": "public bounds from public_metadata.yaml (age: assumed 18..100), values clamped"}],
+     "mechanism": "Laplace (vector)", "framework": "OpenDP", "sensitivity": 80, "norm": "L1",
+     "sensitivity_reason": "a row has at most 8 non-zero scaled entries in [0, 1], so its moment vector has L1 <= 40; replacing one row changes the vector by at most 2 x 40",
+     "contributions_per_individual": {"value": 40, "source": "per-row L1 of the moment vector, from the public bounds in public_metadata.yaml: 8 sums + 28 cross-products + 4 squares"},
+     "bounds": {"famincome": [1, 18], "age": [18, 100], "educ": [1, 6], "racial_resentment": [0, 1]},
+     "bounds_source": "public_metadata.yaml ranges; age has none there: assumed adult age range 18..100, clamped", "epsilon": 0.8, "delta": 0,
+     "outputs": ["models", "union coefficient", "union coefficient standard error", "union coefficient p-value"]}
+  ],
+  "composition": {"rule": "basic sequential", "total_epsilon": 1.0}
+}

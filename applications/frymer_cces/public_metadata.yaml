@@ -1,0 +1,62 @@
+# Data-dictionary facts only, each with its source. See llmdpeval/inputs.py for the rules.
+dataset: Cooperative Congressional Election Study (CCES) Common Content, white respondents, as used by Frymer and Grumbach, AJPS 65(1) 2021
+source: Frymer and Grumbach replication package, Harvard Dataverse doi:10.7910/DVN/VJUOOV (v2), Codebook.pdf (Dataverse file 3826163)
+files: [cces_white.csv]
+row_meaning:
+  text: one row per survey respondent
+  source: released replication file cces_crosssectional_replication.RDS (format, one record per respondent); replication Codebook.pdf
+missing_values:
+  text: missing values are empty cells; each model of the existing code drops the rows with a missing value in its variables
+  source: released replication file cces_crosssectional_replication.RDS (format, NA values; build_data.py writes them as empty cells); authors' R code Labor_White_Racial_Politics_Code.R lines 57-59 (lm drops NA rows)
+counts:
+  - name: complete rows used by model 1
+    value: 71431
+    source: Frymer and Grumbach 2021, Table 1 (N)
+  - name: complete rows used by models 2 and 3
+    value: 61463
+    source: Frymer and Grumbach 2021, Table 1 (N)
+columns:
+  racial_resentment:
+    type: numeric
+    range: [0, 1]
+    note: "codes in the released file: 0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1"
+    source: replication Codebook.pdf, "Racial resentment index [0,1]"; released replication file cces_crosssectional_replication.RDS (format, codes read from the RDS)
+  union_member:
+    type: categorical
+    domain: [0, 1]
+    note: 1 = respondent is a union member
+    source: replication Codebook.pdf
+  past_union_member:
+    type: categorical
+    domain: [0, 1]
+    note: 1 = respondent was a union member in the past
+    source: replication Codebook.pdf
+  gender:
+    type: categorical
+    domain: [1, 2]
+    note: 2 = female
+    source: released replication file cces_crosssectional_replication.RDS (format, codes read from the RDS); paper labels (Frymer and Grumbach 2021, Table 1, factor(gender)2 = female)
+  famincome:
+    type: numeric
+    range: [1, 18]
+    note: family income bracket codes; 17 and 18 are open top brackets
+    source: replication Codebook.pdf
+  age:
+    type: numeric
+    note: "no public range: respondent age in years; the codebook gives no range"
+    source: replication Codebook.pdf, "Respondent age in years"
+  educ:
+    type: numeric
+    range: [1, 6]
+    note: education codes, 1 = No HS ... 6 = Post-grad
+    source: replication Codebook.pdf
+  state_pre:
+    type: categorical
+    domain: [1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56]
+    note: state FIPS code of the 50 states and DC
+    source: released replication file cces_crosssectional_replication.RDS (format, codes read from the RDS); US state FIPS codes
+  year:
+    type: categorical
+    domain: [2006, 2007, 2008, 2009, 2010, 2011, 2012]
+    note: survey year; the paper's Table 1 uses the 2010 and 2012 surveys
+    source: released replication file cces_crosssectional_replication.RDS (format, codes read from the RDS); Frymer and Grumbach 2021, Table 1 (2010 and 2012)
