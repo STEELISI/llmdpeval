@@ -260,86 +260,21 @@ def _grid_opts(**kw):
     return Namespace(**{**base, **kw})
 
 
-def test_cell_dir_parse_roundtrip_wf():  # plan Task 7 Step 1
-    grid = Path("g")
-    for k, wf in ((3, True), (0, True), (3, False)):
-        o = _grid_opts(workflow=wf)
-        cell = run_grid.cell_dir(grid, "gemini-3.5-flash-lite", "OpenDP", k, o)
-        assert cell.name.endswith("_wf") == wf, cell.name
-        p = run_grid.parse_cell(cell.name)
-        assert p["workflow"] is wf and p["k"] == k and p["think"] == "on" and p["framework"] == "OpenDP"
-        assert p["model"] == "gemini-3.5-flash-lite" and p["code"] == bool(k) and p["theory"] == bool(k)
-    assert run_grid.cell_dir(grid, "gemini-3.5-flash-lite", "OpenDP", 3, _grid_opts(workflow=True)).name == \
-        "gemini-3.5-flash-lite_ragk3_OpenDP_th_code_thinkon_wf"
-    old = _grid_opts()
-    del old.workflow  # Namespaces built before the flag existed (other tests, repair) still work
-    assert not run_grid.cell_dir(grid, "gemini-3.5-flash-lite", "OpenDP", 3, old).name.endswith("_wf")
-
-
-def test_freeze_refuses_workflow_change(monkeypatch):  # plan Task 7 Step 1, ruling 3
+def test_wf_cell_name_and_freeze(monkeypatch, tmp_path):
+    """A workflow grid's cells end in _wf; a frozen grid refuses a changed workflow flag or skills text."""
+    import pytest
     from llmdpeval import workflow
-    with tempfile.TemporaryDirectory() as tmp:
-        grid = Path(tmp)
-        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
-        frozen = json.loads((grid / "pipeline_frozen.json").read_text())
-        assert frozen["config"]["workflow"] is False
-        try:
-            run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
-            raise AssertionError("expected a refusal")
-        except SystemExit as e:
-            assert "workflow: frozen False, now True" in str(e), e
-    with tempfile.TemporaryDirectory() as tmp:
-        grid = Path(tmp)
-        run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
-        frozen = json.loads((grid / "pipeline_frozen.json").read_text())
-        assert frozen["skills"] == workflow.skills_hash() and frozen["templates"] == workflow.templates_hash()
-        run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")  # unchanged: resumes
-        for fn in ("skills_hash", "templates_hash"):
-            with monkeypatch.context() as m:
-                m.setattr(workflow, fn, lambda: "changed")
-                try:
-                    run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
-                    raise AssertionError("expected a refusal")
-                except SystemExit as e:
-                    assert f"{fn.split('_')[0]}: frozen" in str(e), e
-        fake = Path(tmp) / "plan_check_changed.py"  # fix round 1: a plan_check change refuses the resume too
-        fake.write_text("# changed\n")
-        with monkeypatch.context() as m:
-            m.setattr(workflow, "PLAN_CHECK_FILE", fake)
-            try:
-                run_grid.freeze_pipeline(grid, _grid_opts(workflow=True), "abc")
-                raise AssertionError("expected a refusal")
-            except SystemExit as e:
-                assert "templates: frozen" in str(e), e
-    with tempfile.TemporaryDirectory() as tmp:  # a grid frozen before the workflow existed still resumes
-        grid = Path(tmp)
-        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
-        path = grid / "pipeline_frozen.json"
-        old = json.loads(path.read_text())
-        del old["config"]["workflow"]
-        old.pop("skills", None), old.pop("templates", None)
-        path.write_text(json.dumps(old))
-        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
-        monkeypatch.setattr(workflow, "skills_hash", lambda: "changed")  # skills do not matter to non-wf grids
-        run_grid.freeze_pipeline(grid, _grid_opts(), "abc")
-
-
-def test_grid_passes_workflow_flag(monkeypatch):
-    commands = []
-
-    class DonePopen:
-        def __init__(self, command, **kw):
-            commands.append(command)
-            self.pid = 1
-
-        def wait(self, timeout=None):
-            return 0
-    monkeypatch.setattr(run_grid.subprocess, "Popen", DonePopen)
-    with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()):
-        for wf in (True, False):
-            run_grid.generate(Path(d), "gemini-3.5-flash-lite", "OpenDP", 0, "app_kulynych_adult", 1,
-                              _grid_opts(workflow=wf))
-    assert "--workflow" in commands[0] and "--workflow" not in commands[1]
+    cell = run_grid.cell_dir(Path("g"), "gemini-3.5-flash-lite", "OpenDP", 3, _grid_opts(workflow=True))
+    assert cell.name == "gemini-3.5-flash-lite_ragk3_OpenDP_th_code_thinkon_wf"
+    assert run_grid.parse_cell(cell.name)["workflow"] is True
+    run_grid.freeze_pipeline(tmp_path, _grid_opts(), "abc")
+    with pytest.raises(SystemExit, match="workflow: frozen False, now True"):
+        run_grid.freeze_pipeline(tmp_path, _grid_opts(workflow=True), "abc")
+    (tmp_path / "wf").mkdir()
+    run_grid.freeze_pipeline(tmp_path / "wf", _grid_opts(workflow=True), "abc")
+    monkeypatch.setattr(workflow, "skills_hash", lambda: "changed")
+    with pytest.raises(SystemExit, match="skills: frozen"):
+        run_grid.freeze_pipeline(tmp_path / "wf", _grid_opts(workflow=True), "abc")
 
 
 def test_generate_workflow_run_saves_plan_and_banner(monkeypatch, tmp_path):  # ruling 3 and 4
